@@ -374,7 +374,14 @@ function PaymentsPageContent() {
   const hasPaymentPlan = (remark?: string) =>
     /(?:\[plan\s*:\s*|plan\s*:\s*)(annuel|semestriel|mensuel)/i.test(remark || "");
 
+  // Helper pour extraire le nom du programme depuis la remarque
+  const getProgrammeNameFromRemark = (remarque?: string) => {
+    const m = (remarque || "").match(/\[PROGRAMME:\s*([^\]]+)\]/i);
+    return m ? m[1].trim() : "Programme spécifique";
+  };
+
   // Récupère la date de paiement la plus récente (premier paiement ou solde/versement le plus récent)
+  // en isolant strictement la cotisation de saison des programmes spécifiques
   const getLatestPaymentDate = (payment: (typeof payments)[number]): string => {
     const dates: string[] = [];
     if (payment.datePaiement) {
@@ -392,7 +399,19 @@ function PaymentsPageContent() {
       }
     }
 
-    const playerAllP = payments.filter((p) => p.playerId === payment.playerId);
+    const isProg = !!(payment.remarque && payment.remarque.includes("[PROGRAMME:"));
+    const progName = isProg ? getProgrammeNameFromRemark(payment.remarque) : null;
+
+    const playerAllP = payments.filter((p) => {
+      if (p.playerId !== payment.playerId) return false;
+      if (isProg) {
+        return progName
+          ? (p.remarque || "").toLowerCase().includes(`[programme:${progName.toLowerCase()}]`)
+          : (p.remarque || "").includes("[PROGRAMME:");
+      }
+      return !(p.remarque || "").includes("[PROGRAMME:");
+    });
+
     playerAllP.forEach((p) => {
       if (p.datePaiement) {
         dates.push(p.datePaiement.split("T")[0]);
@@ -400,6 +419,10 @@ function PaymentsPageContent() {
       if (p.remarque) {
         const matches = p.remarque.matchAll(/_DATE:(\d{4}-\d{2}-\d{2})/gi);
         for (const m of matches) {
+          if (m[1]) dates.push(m[1]);
+        }
+        const genericMatches = p.remarque.matchAll(/\[(?:DATE|SOLDE_DATE|DERNIER_VERSEMENT):(\d{4}-\d{2}-\d{2})\]/gi);
+        for (const m of genericMatches) {
           if (m[1]) dates.push(m[1]);
         }
       }
@@ -459,8 +482,17 @@ function PaymentsPageContent() {
     }
     setEditSelectedMonths(selectedMonthsList);
 
-    // Mois passés des AUTRES paiements du même joueur
-    const otherPayments = payments.filter((p) => p.id !== payment.id && p.playerId === payment.playerId);
+    // Mois passés des AUTRES paiements du même joueur (isolant strictement saison vs programmes)
+    const otherPayments = payments.filter((p) => {
+      if (p.id === payment.id || p.playerId !== payment.playerId) return false;
+      if (isProg) {
+        const progName = getProgrammeNameFromRemark(payment.remarque);
+        return progName
+          ? (p.remarque || "").toLowerCase().includes(`[programme:${progName.toLowerCase()}]`)
+          : (p.remarque || "").includes("[PROGRAMME:");
+      }
+      return !(p.remarque || "").includes("[PROGRAMME:");
+    });
     const otherPaid = extractPlayerPaidMonths(otherPayments);
     setEditPastPaidMonths(otherPaid);
   };
@@ -875,7 +907,17 @@ function PaymentsPageContent() {
       // Extraire le total des rubriques depuis la remarque du paiement
       const totalRubriquesMatch = payment.remarque?.match(/\[TOTAL_DUE:\s*([\d.]+)\s*\]/i);
       const totalRubriques = totalRubriquesMatch ? parseFloat(totalRubriquesMatch[1]) : undefined;
-      const playerAllPayments = payments.filter((p) => p.playerId === payment.playerId);
+      const isProgPayment = (payment.remarque || "").includes("[PROGRAMME:");
+      const progName = isProgPayment ? getProgrammeNameFromRemark(payment.remarque) : null;
+      const playerAllPayments = payments.filter((p) => {
+        if (p.playerId !== payment.playerId) return false;
+        if (isProgPayment) {
+          return progName
+            ? (p.remarque || "").toLowerCase().includes(`[programme:${progName.toLowerCase()}]`)
+            : (p.remarque || "").includes("[PROGRAMME:");
+        }
+        return !(p.remarque || "").includes("[PROGRAMME:");
+      });
       
       const receiptBase64 = await generateReceiptPDFBase64(
         player,
@@ -957,7 +999,17 @@ function PaymentsPageContent() {
       // Extraire le total des rubriques depuis la remarque du paiement
       const totalRubriquesMatch = payment.remarque?.match(/\[TOTAL_DUE:\s*([\d.]+)\s*\]/i);
       const totalRubriques = totalRubriquesMatch ? parseFloat(totalRubriquesMatch[1]) : undefined;
-      const playerAllPayments = payments.filter((p) => p.playerId === payment.playerId);
+      const isProgPayment = (payment.remarque || "").includes("[PROGRAMME:");
+      const progName = isProgPayment ? getProgrammeNameFromRemark(payment.remarque) : null;
+      const playerAllPayments = payments.filter((p) => {
+        if (p.playerId !== payment.playerId) return false;
+        if (isProgPayment) {
+          return progName
+            ? (p.remarque || "").toLowerCase().includes(`[programme:${progName.toLowerCase()}]`)
+            : (p.remarque || "").includes("[PROGRAMME:");
+        }
+        return !(p.remarque || "").includes("[PROGRAMME:");
+      });
       
       const receiptBase64 = await generateReceiptPDFBase64(
         player,
@@ -1222,11 +1274,6 @@ function PaymentsPageContent() {
     return uniquePayments;
   }, [payments, playerMap, searchQuery, codeUniqueFilter, startDate, endDate, methodeFilter, deviseFilter, selectedSeason]);
 
-  // Helper pour extraire le nom du programme depuis la remarque
-  const getProgrammeNameFromRemark = (remarque?: string) => {
-    const m = (remarque || "").match(/\[PROGRAMME:\s*([^\]]+)\]/i);
-    return m ? m[1].trim() : "Programme spécifique";
-  };
 
   const getCleanDescriptionForProgramme = (remarque?: string) => {
     if (!remarque) return "-";
@@ -1819,9 +1866,19 @@ function PaymentsPageContent() {
         return String(m || "Espèces");
       };
 
-      // Historique et cumul pour ce joueur
+      // Historique et cumul pour ce joueur (isolant strictement saison vs programmes)
+      const isProgExport = (payment.remarque || "").includes("[PROGRAMME:");
+      const progNameExport = isProgExport ? getProgrammeNameFromRemark(payment.remarque) : null;
       const playerAllPayments = payments
-        .filter((p) => p.playerId === payment.playerId)
+        .filter((p) => {
+          if (p.playerId !== payment.playerId) return false;
+          if (isProgExport) {
+            return progNameExport
+              ? (p.remarque || "").toLowerCase().includes(`[programme:${progNameExport.toLowerCase()}]`)
+              : (p.remarque || "").includes("[PROGRAMME:");
+          }
+          return !(p.remarque || "").includes("[PROGRAMME:");
+        })
         .sort((a, b) => new Date(a.datePaiement || 0).getTime() - new Date(b.datePaiement || 0).getTime());
 
       const playerCumulUSD = Math.round(

@@ -367,15 +367,27 @@ export const ClubDataProvider = ({ children }: { children: React.ReactNode }) =>
 
             // Agrégation de tous les paiements des doublons
             const studentPayments = paiements.filter((p: any) => allGroupIds.includes(p.EtudiantId));
-            // On additionne uniquement les montants USD (MntPayeUS) pour éviter de mélanger HTG et USD
-            // Les paiements en HTG ont MntPayeUS=0 et MntPayeGd > 0, donc on les ignore ici
-            const totalPaid = studentPayments.reduce((sum: number, p: any) => sum + (Number(p.MntPayeUS) || 0), 0);
-            const sortedPayments = [...studentPayments].sort((a: any, b: any) => 
-              new Date(b.DateTransact || 0).getTime() - new Date(a.DateTransact || 0).getTime()
-            );
-            const dernierPaiementDate = sortedPayments.length > 0 && sortedPayments[0].DateTransact 
-              ? sortedPayments[0].DateTransact.split("T")[0] 
-              : "";
+            // On isole strictement les cotisations de saison des programmes spécifiques (ex: Coupe Vertière, tournois, camps)
+            const seasonPayments = studentPayments.filter((p: any) => !(p.Remarque || p.remarque || p.Description || "").includes("[PROGRAMME:"));
+            // On additionne uniquement les montants USD (MntPayeUS) des cotisations de saison
+            const totalPaid = seasonPayments.reduce((sum: number, p: any) => sum + (Number(p.MntPayeUS) || 0), 0);
+
+            // Date de versement la plus récente pour la cotisation de saison
+            const seasonDates: string[] = [];
+            seasonPayments.forEach((p: any) => {
+              if (p.DateTransact) seasonDates.push(p.DateTransact.split("T")[0]);
+              const rem = p.Remarque || p.remarque || "";
+              const versementMatches = rem.matchAll(/_DATE:(\d{4}-\d{2}-\d{2})/gi);
+              for (const m of versementMatches) {
+                if (m[1]) seasonDates.push(m[1]);
+              }
+              const genericMatches = rem.matchAll(/\[(?:DATE|SOLDE_DATE|DERNIER_VERSEMENT):(\d{4}-\d{2}-\d{2})\]/gi);
+              for (const m of genericMatches) {
+                if (m[1]) seasonDates.push(m[1]);
+              }
+            });
+            seasonDates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+            const dernierPaiementDate = seasonDates.length > 0 ? seasonDates[0] : "";
 
             // Agrégation de toutes les inscriptions des doublons
             const studentInscriptions = inscriptions.filter((i: any) => allGroupIds.includes(i.EtudiantId));

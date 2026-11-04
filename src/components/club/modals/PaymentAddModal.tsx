@@ -542,8 +542,18 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
 
           const proofBase64List = await filesToBase64(paymentPhotos);
 
-          const playerPastPayments = payments.filter((p) => p.playerId === selectedPlayer.id);
-          const allPlayerPayments = [paymentForPdf, ...playerPastPayments];
+          const isProgPayment = (paymentForPdf.remarque || "").includes("[PROGRAMME:");
+          const progName = isProgPayment ? selectedProgrammeNom : null;
+          const playerPastPaymentsForPdf = payments.filter((p) => {
+            if (p.playerId !== selectedPlayer.id) return false;
+            if (isProgPayment) {
+              return progName
+                ? (p.remarque || "").toLowerCase().includes(`[programme:${progName.toLowerCase()}]`)
+                : (p.remarque || "").includes("[PROGRAMME:");
+            }
+            return !(p.remarque || "").includes("[PROGRAMME:");
+          });
+          const allPlayerPayments = [paymentForPdf, ...playerPastPaymentsForPdf];
 
           const receiptBase64 = await generateReceiptPDFBase64(
             selectedPlayer,

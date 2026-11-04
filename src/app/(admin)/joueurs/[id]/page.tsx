@@ -131,6 +131,8 @@ export default function PlayerDetailsPage() {
 
   const player = players.find((item) => item.id === playerId);
   const playerPayments = payments.filter((p) => p.playerId === playerId);
+  // Isoler strictement les cotisations de saison des programmes spécifiques
+  const seasonPayments = playerPayments.filter((p) => !(p.remarque || "").includes("[PROGRAMME:"));
 
   // Calcul financier synthétique
   const finSummary = useMemo(() => {
@@ -138,15 +140,15 @@ export default function PlayerDetailsPage() {
 
     const playerStatus = ((player as any).statutJoueur || "").toLowerCase().trim();
     const isBoursier = (playerStatus === "bourse" || playerStatus === "boursier"
-      || playerPayments.some(p => (p.remarque || "").toLowerCase().includes("[plan:boursier]")))
+      || seasonPayments.some(p => (p.remarque || "").toLowerCase().includes("[plan:boursier]")))
       && !playerStatus.includes("demi");
     const isDemiBoursier = playerStatus.includes("demi")
-      || playerPayments.some(p => (p.remarque || "").toLowerCase().includes("demi"));
+      || seasonPayments.some(p => (p.remarque || "").toLowerCase().includes("demi"));
 
-    // Dédupliquer les paiements identiques
+    // Dédupliquer les paiements de saison identiques
     const uniquePayments: any[] = [];
     const seenKeys = new Set<string>();
-    playerPayments.forEach((p) => {
+    seasonPayments.forEach((p) => {
       const key = `${p.montant}_${p.datePaiement}_${(p.remarque || "").trim()}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -243,7 +245,7 @@ export default function PlayerDetailsPage() {
       devise: mainDevise,
       isPaidInFull: balance <= 0.01,
     };
-  }, [player, playerPayments]);
+  }, [player, seasonPayments]);
 
   const totalPages = Math.max(1, Math.ceil(playerPayments.length / currentPageSize));
   const currentPageSafe = Math.min(currentPage, totalPages);
@@ -422,6 +424,7 @@ export default function PlayerDetailsPage() {
                 <thead className="bg-gray-50 text-gray-800 dark:bg-white/[0.02] dark:text-white/90">
                   <tr>
                     <th className="px-4 py-3 font-medium">Date</th>
+                    <th className="px-4 py-3 font-medium">Type / Objet</th>
                     <th className="px-4 py-3 font-medium">Montant versé</th>
                     <th className="px-4 py-3 font-medium">Solde restant</th>
                     <th className="px-4 py-3 font-medium">Méthode</th>
@@ -431,16 +434,29 @@ export default function PlayerDetailsPage() {
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                   {pagedPayments.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-4 text-center">
+                      <td colSpan={6} className="px-4 py-4 text-center">
                         Aucun paiement enregistré pour ce joueur.
                       </td>
                     </tr>
                   ) : (
                     pagedPayments.map((p) => {
+                      const isProg = (p.remarque || "").includes("[PROGRAMME:");
+                      const progName = isProg ? (p.remarque?.match(/\[PROGRAMME:\s*([^\]]+)\]/i)?.[1] || "Programme") : null;
                       const bal = computePaymentBalance(p, player);
                       return (
                         <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-white/[0.02]">
                           <td className="px-4 py-3">{formatClubDate(p.datePaiement ?? "")}</td>
+                          <td className="px-4 py-3">
+                            {isProg ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
+                                Programme : {progName}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                                Cotisation Saison
+                              </span>
+                            )}
+                          </td>
                           <td className="px-4 py-3 font-medium text-gray-800 dark:text-white/90">
                             {formatClubCurrency(p.montant, p.devise)}
                           </td>

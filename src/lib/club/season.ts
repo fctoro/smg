@@ -131,6 +131,8 @@ export function extractPlayerPaidMonths(payments: any[]): string[] {
     const remark = String(p.remarque || "");
     const isCancelled = String(p.statut || "").toLowerCase() === "annule" || String(p.statut || "").toLowerCase() === "annulé";
     if (isCancelled) continue;
+    // Ignorer impérativement les paiements de programmes spécifiques (Coupe Vertière, camps, tournois)
+    if (remark.includes("[PROGRAMME:")) continue;
 
     // 1. Chercher [MOIS_NOMS:...]
     const nomsMatch = remark.match(/\[MOIS_NOMS:\s*([^\]]+)\]/i);

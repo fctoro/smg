@@ -82,6 +82,8 @@ export default function PlayerTable({
     const grouped = new Map<string, any[]>();
 
     (payments || []).forEach((p) => {
+      // Isoler strictement les cotisations de saison des programmes spécifiques (ex: Coupe Vertière)
+      if ((p.remarque || "").includes("[PROGRAMME:")) return;
       const pid = String(p.playerId);
       if (!grouped.has(pid)) grouped.set(pid, []);
       grouped.get(pid)!.push(p);

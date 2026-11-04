@@ -209,7 +209,8 @@ export const PlayerViewModal: React.FC<PlayerViewModalProps> = ({
   if (!player) return null;
 
   const playerPayments = payments.filter((p) => String(p.playerId) === String(player.id));
-  const finSummary = getPlayerFinancialSummary(player, playerPayments);
+  const seasonPayments = playerPayments.filter((p) => !(p.remarque || "").includes("[PROGRAMME:"));
+  const finSummary = getPlayerFinancialSummary(player, seasonPayments);
   const totalPages = Math.max(1, Math.ceil(playerPayments.length / currentPageSize));
   const currentPageSafe = Math.min(currentPage, totalPages);
   const pagedPayments = playerPayments.slice(
@@ -672,6 +673,7 @@ export const PlayerViewModal: React.FC<PlayerViewModalProps> = ({
                     <thead className="bg-gray-50 text-gray-800 dark:bg-white/[0.02] dark:text-white/90">
                       <tr>
                         <th className="px-4 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">Type / Objet</th>
                         <th className="px-4 py-3 font-semibold">Montant</th>
                         <th className="px-4 py-3 font-semibold">Méthode</th>
                         <th className="px-4 py-3 font-semibold">Statut</th>
@@ -680,25 +682,40 @@ export const PlayerViewModal: React.FC<PlayerViewModalProps> = ({
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                       {pagedPayments.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="px-4 py-6 text-center text-gray-500">
+                          <td colSpan={5} className="px-4 py-6 text-center text-gray-500">
                             Aucun versement enregistré pour ce joueur.
                           </td>
                         </tr>
                       ) : (
-                        pagedPayments.map((p) => (
-                          <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-white/[0.02]">
-                            <td className="px-4 py-3">{formatClubDate(p.datePaiement ?? "")}</td>
-                            <td className="px-4 py-3 font-bold text-gray-900 dark:text-white">
-                              {formatClubCurrency(p.montant, p.devise)}
-                            </td>
-                            <td className="px-4 py-3 capitalize">{p.methode}</td>
-                            <td className="px-4 py-3">
-                              <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${p.statut === 'paid' ? 'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400'}`}>
-                                {paymentStatusLabel[p.statut]}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        pagedPayments.map((p) => {
+                          const isProg = (p.remarque || "").includes("[PROGRAMME:");
+                          const progName = isProg ? (p.remarque?.match(/\[PROGRAMME:\s*([^\]]+)\]/i)?.[1] || "Programme") : null;
+                          return (
+                            <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-white/[0.02]">
+                              <td className="px-4 py-3">{formatClubDate(p.datePaiement ?? "")}</td>
+                              <td className="px-4 py-3">
+                                {isProg ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
+                                    Programme : {progName}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                                    Cotisation Saison
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-bold text-gray-900 dark:text-white">
+                                {formatClubCurrency(p.montant, p.devise)}
+                              </td>
+                              <td className="px-4 py-3 capitalize">{p.methode}</td>
+                              <td className="px-4 py-3">
+                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${p.statut === 'paid' ? 'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400'}`}>
+                                  {paymentStatusLabel[p.statut]}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

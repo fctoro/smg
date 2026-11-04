@@ -220,7 +220,14 @@ export default function ModifyPaymentPage({ params }: { params?: Promise<{ id: s
       }
       setSelectedMonths(loadedMonths);
 
-      const otherPayments = payments.filter((p) => p.id !== payment.id && p.playerId === payment.playerId);
+      const isProgModif = (payment.remarque || "").includes("[PROGRAMME:");
+      const otherPayments = payments.filter((p) => {
+        if (p.id === payment.id || p.playerId !== payment.playerId) return false;
+        if (isProgModif) {
+          return (p.remarque || "").includes("[PROGRAMME:");
+        }
+        return !(p.remarque || "").includes("[PROGRAMME:");
+      });
       setPastPaidMonths(extractPlayerPaidMonths(otherPayments));
 
       // --- Extract Rubriques ---

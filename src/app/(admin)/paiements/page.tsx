@@ -3438,12 +3438,25 @@ function PaymentsPageContent() {
                           </TableCell>
 
                           <TableCell className="py-3 text-theme-sm">
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 border border-amber-200/80 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
-                              <svg className="size-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 15a6 6 0 006-6V4H6v5a6 6 0 006 6zm0 0v4m-4 0h8M4 6H2v3a4 4 0 004 4h.34M20 6h2v3a4 4 0 01-4 4h-.34" />
-                              </svg>
-                              <span>{progName}</span>
-                            </span>
+                            <div className="flex flex-col gap-1 items-start">
+                              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 border border-amber-200/80 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                                <svg className="size-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 15a6 6 0 006-6V4H6v5a6 6 0 006 6zm0 0v4m-4 0h8M4 6H2v3a4 4 0 004 4h.34M20 6h2v3a4 4 0 01-4 4h-.34" />
+                                </svg>
+                                <span>{progName}</span>
+                              </span>
+                              {(() => {
+                                const rMatch = payment.remarque?.match(/\[RABAIS:\s*([\d.]+)%?\s*\]/i);
+                                if (rMatch && rMatch[1]) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
+                                      Rabais: {rMatch[1]}%
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
+                            </div>
                           </TableCell>
 
                           <TableCell className="py-3 text-theme-sm text-gray-700 dark:text-gray-300">

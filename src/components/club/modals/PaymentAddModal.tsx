@@ -424,15 +424,19 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
         .filter((item) => !item.estAdhesion && item.id !== "adhesion-fc" && item.id !== "adhesion-ti")
         .map((item) => item.rubrique)
         .filter(Boolean).join(", ");
-      // TOTAL_DUE doit refléter montantDuManuel (source de vérité), converti en USD si HTG
-      const totalDueInUSD = (actualDevise === "HTG" && taux > 0)
-        ? mDuManuelNum / taux
-        : actualDevise === "HTG"
-          ? mDuManuelNum / 130
-          : mDuManuelNum;
+      // TOTAL_DUE doit refléter le montant dû réel (avec rabais éventuel), converti en USD si HTG
+      const totalDueInUSD = selectedProgrammeNom
+        ? (isUserEditedMontantDu
+            ? ((actualDevise === "HTG" && taux > 0) ? mDuManuelNum / taux : mDuManuelNum) + pastPaidUSD
+            : baseTotalDue)
+        : (actualDevise === "HTG" && taux > 0)
+          ? mDuManuelNum / taux
+          : actualDevise === "HTG"
+            ? mDuManuelNum / 130
+            : mDuManuelNum;
       const rabaisMarker = isDemiBoursierPlayer
         ? (isDemiBoursier2500Player ? " [REDUCTION:FIXED_2500_HTG]" : " [REDUCTION:HALF]")
-        : (!isBoursierPlayer && !selectedProgrammeNom && rabaisPercent > 0) ? ` [RABAIS:${rabaisPercent}%]` : "";
+        : (!isBoursierPlayer && rabaisPercent > 0) ? ` [RABAIS:${rabaisPercent}%]` : "";
       const tauxMarker = (actualDevise === "HTG" && taux > 0) ? ` [TAUX:${taux}]` : (isDemiBoursierPlayer && taux > 0 ? ` [TAUX:${taux}]` : "");
       
       const coveredSeasonMonths = selectedMonthNames.length > 0
@@ -449,7 +453,7 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
         : isDemiBoursierPlayer && !selectedProgrammeNom
           ? `${adhesionCode ? `[ADHESION:${adhesionCode}] ` : ""}[PLAN:MENSUEL]${moisMarker} [STATUT:${isDemiBoursier2500Player ? "DEMI-BOURSE-2500" : "DEMI-BOURSE"}]${rabaisMarker}${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`
           : selectedProgrammeNom
-            ? `[STATUT:${statut.toUpperCase()}]${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`
+            ? `[STATUT:${statut.toUpperCase()}]${rabaisMarker}${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`
             : `${adhesionCode ? `[ADHESION:${adhesionCode}] ` : ""}[PLAN:${selectedPlan ? selectedPlan.toUpperCase() : "AUCUN"}]${(selectedPlan === "mensuel" ? ` [MOIS_PAYES:${actualMonthsCount}] [MOIS_NOMS:${coveredSeasonMonths.join(",")}]` : "")} [STATUT:${statut.toUpperCase()}]${rabaisMarker}${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`;
       const adhesionLabel = isBoursierPlayer && !selectedProgrammeNom
         ? "Bourse (Montant défini)"
@@ -459,7 +463,8 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
               : `Demi-bourse: ${actualMonthsCount} mois (${coveredMonthsLabel}) × $${demiMonthlyUSD.toFixed(2)} (50%) (Reste: ${actualRemainingMonths} mois)${taux > 0 ? ` • ${Math.round(demiMonthlyUSD * taux).toLocaleString()} HTG/mois` : ""}`)
           : (!selectedProgrammeNom && selectedAdhesionItem ? (isTiToro ? "Adhésion: TI TORO" : "Adhésion: FC TORO") : "");
       const progLabel = selectedProgrammeNom ? `Programme: ${selectedProgrammeNom}` : "";
-      const finalRemarque = `${paymentMarkers}${progMarker} ${description.trim()} ${progLabel} ${adhesionLabel}${selectedRubricsLabel ? ` | Rubriques: ${selectedRubricsLabel}` : ""}${plan && !isDemiBoursierPlayer && !selectedProgrammeNom ? ` Plan: ${plan.plan}${selectedPlan === "mensuel" ? ` (${coveredMonthsLabel})` : ""}` : ""}`.trim();
+      const rabaisTextLabel = selectedProgrammeNom && rabaisPercent > 0 ? ` (Rabais ${rabaisPercent}%)` : "";
+      const finalRemarque = `${paymentMarkers}${progMarker} ${description.trim()} ${progLabel}${rabaisTextLabel} ${adhesionLabel}${selectedRubricsLabel ? ` | Rubriques: ${selectedRubricsLabel}` : ""}${plan && !isDemiBoursierPlayer && !selectedProgrammeNom ? ` Plan: ${plan.plan}${selectedPlan === "mensuel" ? ` (${coveredMonthsLabel})` : ""}` : ""}`.trim();
       
       const actualDatePaiement = datePaiement || new Date().toISOString().split("T")[0];
       const uploadPromise = paymentPhotos.length > 0 ? uploadPaymentPhotosToSupabase(paymentPhotos) : Promise.resolve([]);
@@ -694,7 +699,9 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
 
   const baseTotalDue = useMemo(() => {
     if (selectedProgrammeNom) {
-      return selectedPricingItems.reduce((sum, item) => sum + item.montant, 0);
+      const rawProgSum = selectedPricingItems.reduce((sum, item) => sum + item.montant, 0);
+      const extraRabaisDecimal = Math.max(0, Math.min(100, rabaisPercent || 0)) / 100;
+      return Math.max(0, rawProgSum - (rawProgSum * extraRabaisDecimal));
     }
 
     const isDemi = (selectedPlayer?.statutJoueur || "").toLowerCase().includes("demi");
@@ -1090,6 +1097,7 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                   setSelectedProgrammeNom(val);
                   setSelectedPricing([]);
                   setSelectedPlan("");
+                  setRabaisPercent(0);
                 }}
                 className={selectClassName}
               >
@@ -1407,12 +1415,12 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
               </div>
             )}
 
-            {/* Rabais sur adhésion */}
-            {!isBoursier && !isDemiBoursier && !selectedProgrammeNom && (
+            {/* Rabais sur adhésion ou sur programme */}
+            {!isBoursier && !isDemiBoursier && (
               <div className="md:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
-                    Rabais additionnel (%)
+                    {selectedProgrammeNom ? "Rabais accordé sur le programme (%)" : "Rabais additionnel (%)"}
                   </label>
                   {detectedPastRabais > 0 && (
                     rabaisPercent === detectedPastRabais ? (
@@ -1451,6 +1459,28 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                   </div>
                   
                   {rabaisPercent > 0 && (() => {
+                    if (selectedProgrammeNom) {
+                      const baseProgVal = selectedPricingItems.reduce((sum, item) => sum + item.montant, 0);
+                      const rabaisAmt = +(baseProgVal * rabaisPercent / 100).toFixed(2);
+                      const afterRabais = +(baseProgVal - rabaisAmt).toFixed(2);
+                      return (
+                        <div className="flex items-center gap-3 pl-1">
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-500/20">
+                            <svg className="h-4 w-4 text-emerald-600 dark:text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                          </div>
+                          <div className="flex flex-col">
+                            <span className="text-[13px] font-semibold text-gray-900 dark:text-white">
+                              Nouveau montant programme : ${afterRabais}
+                            </span>
+                            <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                              Remise de ${rabaisAmt} <span className="ml-1 line-through opacity-70">${baseProgVal}</span>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
                     const isTi = selectedAdhesionItem
                       ? (selectedAdhesionItem.rubrique.toLowerCase().includes("ti toro") || selectedAdhesionItem.id === "adhesion-ti")
                       : ((selectedPlayer?.categorie || "").toLowerCase().includes("ti toro") || (selectedPlayer?.programme || "").toLowerCase().includes("ti toro"));
@@ -1481,7 +1511,9 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                   })()}
                 </div>
                 <p className="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  Ce rabais additionnel (ex: 10% rabais de fratrie / promotion) s'applique en plus du tarif du plan sélectionné.
+                  {selectedProgrammeNom
+                    ? "Ce rabais s'applique directement sur le montant total des rubriques du programme."
+                    : "Ce rabais additionnel (ex: 10% rabais de fratrie / promotion) s'applique en plus du tarif du plan sélectionné."}
                 </p>
               </div>
             )}
@@ -1586,9 +1618,25 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                 {devise === "HTG" ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-400">
-                        Montant Versé Aujourd'hui (Gourdes)
-                      </label>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
+                          Montant Versé Aujourd'hui (Gourdes)
+                        </label>
+                        {currentSoldeDueUSD > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fullSolde = taux > 0 ? Math.round(currentSoldeDueUSD * taux) : 0;
+                              setMontantDonne(fullSolde);
+                              setIsUserEditedMontantDonne(true);
+                            }}
+                            className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                            title="Remplir le solde restant dû"
+                          >
+                            Régler le solde ({taux > 0 ? `${Math.round(currentSoldeDueUSD * taux).toLocaleString()} Gdes` : `$${currentSoldeDueUSD.toFixed(2)}`})
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="number"
                         min={0}
@@ -1620,9 +1668,25 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                   </div>
                 ) : (
                   <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-400">
-                      Montant Versé Aujourd'hui (USD)
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
+                        Montant Versé Aujourd'hui (USD)
+                      </label>
+                      {currentSoldeDueUSD > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fullSolde = Number(currentSoldeDueUSD.toFixed(2));
+                            setMontantDonne(fullSolde);
+                            setIsUserEditedMontantDonne(true);
+                          }}
+                          className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                          title="Remplir le solde restant dû"
+                        >
+                          Régler le solde (${currentSoldeDueUSD.toFixed(2)})
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="number"
                       min={0}

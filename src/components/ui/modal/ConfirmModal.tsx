@@ -6,7 +6,7 @@ interface ConfirmModalProps {
   onClose: () => void;
   onConfirm: () => void;
   title: string;
-  message: string;
+  message: React.ReactNode;
   confirmText?: string;
   cancelText?: string;
   isDestructive?: boolean;
@@ -27,9 +27,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       <h3 className="mb-2 text-xl font-bold text-gray-900 dark:text-white">
         {title}
       </h3>
-      <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
+      <div className="mb-6 text-sm text-gray-500 dark:text-gray-400">
         {message}
-      </p>
+      </div>
       <div className="flex justify-end gap-3">
         <button
           onClick={onClose}

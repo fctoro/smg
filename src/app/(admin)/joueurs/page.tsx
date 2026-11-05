@@ -33,7 +33,7 @@ function PlayersPageContent() {
 
   const activePlayers = useMemo(() => allPlayers.filter(p => p.statut !== "alumni"), [allPlayers]);
   const players = useMemo(() => isCoach && userCategories && userCategories.length > 0
-    ? activePlayers.filter(p => userCategories.includes(p.categorie))
+    ? activePlayers.filter(p => userCategories.includes(p.categorie) && (p.statut || "").toLowerCase() === "actif")
     : activePlayers, [isCoach, userCategories, activePlayers]);
 
   const [isExportOpen, setIsExportOpen] = useState(false);
@@ -415,6 +415,7 @@ function PlayersPageContent() {
       <PlayerTable
         players={players}
         columns={tableColumns}
+        hideStatusFilter={isCoach}
         onViewPlayer={(player) => setSelectedViewPlayer(player)}
         onEditPlayer={hasPermission("Joueurs", "edit") ? ((player) => setSelectedEditPlayer(player)) : undefined}
         onDeletePlayer={hasPermission("Joueurs", "delete") ? ((player) => handleDeletePlayer(player.id)) : undefined}

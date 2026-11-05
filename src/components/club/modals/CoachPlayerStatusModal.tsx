@@ -3,6 +3,7 @@ import { Modal } from "@/components/ui/modal";
 import { Player } from "@/types/club";
 import { getPlayerFullName } from "@/lib/club/metrics";
 import { updatePlayerInSupabase } from "@/lib/club/supabase-crud";
+import { FOOTBALL_POSITIONS, ALL_POSTE_VALUES } from "@/config/dashboard.config";
 
 interface CoachPlayerStatusModalProps {
   isOpen: boolean;
@@ -146,12 +147,19 @@ export function CoachPlayerStatusModal({
           <select
             value={poste}
             onChange={(e) => setPoste(e.target.value)}
-            className="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm text-gray-800 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white"
+            className="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm text-gray-800 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white cursor-pointer"
           >
-            {POSTE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
+            {poste && !ALL_POSTE_VALUES.includes(poste) && (
+              <option value={poste}>{poste} (Actuel)</option>
+            )}
+            {FOOTBALL_POSITIONS.map((group) => (
+              <optgroup key={group.group} label={group.group}>
+                {group.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>

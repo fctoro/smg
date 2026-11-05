@@ -56,6 +56,9 @@ export interface Effectif {
   match_events?: any; // JSONB storing goals and assists
   coach_notes_strengths?: string;
   coach_notes_weaknesses?: string;
+  joueurs_ayant_joue?: string[];
+  staff_technique?: any;
+  tactique_plan?: any;
 }
 
 export interface ProgrammeMatch {

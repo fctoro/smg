@@ -393,6 +393,16 @@ export const fifaFormations: TacticalFormation[] = [
   createFormation("322", "3-2-2", "Foot à 8", "Bloc solide et duo d'attaque.", 
     [{ role: "DEF", count: 3 }, { role: "MID", count: 2 }, { role: "ATT", count: 2 }], 8),
 
+  // --- FOOT À 7 (Size: 7) ---
+  createFormation("231", "2-3-1", "Foot à 7", "La formation classique du foot à 7 : assise défensive et largeur.", 
+    [{ role: "DEF", count: 2 }, { role: "MID", count: 3 }, { role: "ATT", count: 1 }], 7),
+  createFormation("321", "3-2-1", "Foot à 7", "Bloc défensif compact et transition rapide (Sapin de Noël).", 
+    [{ role: "DEF", count: 3 }, { role: "MID", count: 2 }, { role: "ATT", count: 1 }], 7),
+  createFormation("222", "2-2-2", "Foot à 7", "Équilibre parfait en lignes paires avec deux attaquants.", 
+    [{ role: "DEF", count: 2 }, { role: "MID", count: 2 }, { role: "ATT", count: 2 }], 7),
+  createFormation("312", "3-1-2", "Foot à 7", "Solidité axiale avec une sentinelle et deux pointes.", 
+    [{ role: "DEF", count: 3 }, { role: "MID", count: 1 }, { role: "ATT", count: 2 }], 7),
+
   // --- FOOT À 5 (Size: 5) ---
   createFormation("22", "2-2", "Foot à 5", "La formation classique du foot à 5 en carré.", 
     [{ role: "DEF", count: 2 }, { role: "ATT", count: 2 }], 5),

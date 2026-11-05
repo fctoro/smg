@@ -61,6 +61,8 @@ ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS score_adversaire INT 
 ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS match_events JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS coach_notes_strengths TEXT;
 ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS coach_notes_weaknesses TEXT;
+ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS staff_technique JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public."tblEffectifs" ADD COLUMN IF NOT EXISTS tactique_plan JSONB DEFAULT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_tbleffectifs_coach_email ON public."tblEffectifs"(coach_email);
 CREATE INDEX IF NOT EXISTS idx_tbleffectifs_date_match ON public."tblEffectifs"(date_match);

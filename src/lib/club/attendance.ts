@@ -184,3 +184,69 @@ export const deleteAttendanceSession = async (
     throw error;
   }
 };
+
+export const syncMatchAttendance = async (
+  date: string,
+  saison: string,
+  rosterPlayerIds: string[],
+  playedPlayerIds: string[],
+  coachId?: string
+) => {
+  if (!date) return;
+
+  try {
+    // 1. Delete all existing Match attendances on this date for all roster players
+    if (rosterPlayerIds.length > 0) {
+      await supabase
+        .from('player_attendance')
+        .delete()
+        .in('player_id', rosterPlayerIds)
+        .eq('date', date)
+        .eq('event_type', 'Match');
+    }
+
+    // 2. Insert 'Présent' records for all players who actually played
+    if (playedPlayerIds.length > 0) {
+      const rowsToInsert = playedPlayerIds.map((pid) => ({
+        player_id: pid,
+        date,
+        event_type: 'Match' as EventType,
+        status: 'Présent' as AttendanceStatus,
+        saison: saison || '',
+        coach_id: coachId || undefined,
+      }));
+
+      const { error } = await supabase
+        .from('player_attendance')
+        .insert(rowsToInsert);
+
+      if (error) {
+        console.error('Error inserting match attendances:', error);
+      }
+    }
+  } catch (err) {
+    console.error('Error in syncMatchAttendance:', err);
+  }
+};
+
+export const deleteMatchAttendance = async (date: string, rosterPlayerIds?: string[]) => {
+  if (!date) return;
+  try {
+    let query = supabase
+      .from('player_attendance')
+      .delete()
+      .eq('date', date)
+      .eq('event_type', 'Match');
+
+    if (rosterPlayerIds && rosterPlayerIds.length > 0) {
+      query = query.in('player_id', rosterPlayerIds);
+    }
+
+    const { error } = await query;
+    if (error) {
+      console.error('Error in deleteMatchAttendance:', error);
+    }
+  } catch (err) {
+    console.error('Error in deleteMatchAttendance:', err);
+  }
+};

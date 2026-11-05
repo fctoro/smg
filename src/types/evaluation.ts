@@ -116,6 +116,8 @@ export interface EvaluationHeader {
   categorie: string;
   poste: string;
   evaluationDate: string;
+  presences?: string; // ex: "14/16"
+  matchsJoues?: string; // ex: "5/8"
 }
 
 export interface EvaluationSignatures {
@@ -132,6 +134,8 @@ export interface FullEvaluationData {
   evaluator_name: string;
   evaluator_role?: string;
   header: EvaluationHeader;
+  presences?: string;
+  matchsJoues?: string;
   ratingsU8?: U8EvaluationRatings;
   ratingsField?: FieldU10U18Ratings;
   ratingsGK?: GoalkeeperRatings;

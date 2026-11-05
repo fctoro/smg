@@ -7,6 +7,9 @@ import { useClubData } from "@/context/ClubDataContext";
 import { Modal } from "@/components/ui/modal";
 import { U8EvaluationData, parseEvaluationComments } from "@/types/evaluation";
 import { OfficialEvaluationSheet } from "@/components/club/evaluations/OfficialEvaluationSheet";
+import { useUserRole } from "@/context/UserRoleContext";
+import { useConfirm } from "@/hooks/useConfirm";
+import { getPlayerFullName } from "@/lib/club/metrics";
 
 interface PlayerSportsTrackingProps {
   playerId: string;
@@ -25,7 +28,45 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
   const [evaluations, setEvaluations] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedEvaluation, setSelectedEvaluation] = useState<U8EvaluationData | null>(null);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [isAllDrawerOpen, setIsAllDrawerOpen] = useState(false);
+  const { isAdmin } = useUserRole();
+  const { confirm, ConfirmComponent } = useConfirm();
+
+  const handleDeleteEvaluation = (evaluationId: string) => {
+    if (!isAdmin) return;
+
+    confirm({
+      title: "Supprimer la fiche d'évaluation",
+      message: "Voulez-vous vraiment supprimer définitivement cette fiche d'évaluation ? Cette action est irréversible.",
+      isDestructive: true,
+      confirmText: "Supprimer",
+      cancelText: "Annuler",
+      onConfirm: async () => {
+        try {
+          const { error } = await supabase
+            .from("player_evaluations")
+            .delete()
+            .eq("id", evaluationId);
+
+          if (error) {
+            console.error("Erreur suppression évaluation:", error);
+            alert("Erreur lors de la suppression de la fiche d'évaluation.");
+            return;
+          }
+
+          setEvaluations((prev) => prev.filter((item) => item.id !== evaluationId));
+
+          if (selectedRecordId === evaluationId) {
+            setSelectedEvaluation(null);
+            setSelectedRecordId(null);
+          }
+        } catch (err) {
+          console.error("Erreur suppression évaluation:", err);
+        }
+      },
+    });
+  };
   const [filterSeason, setFilterSeason] = useState("");
   const [filterDate, setFilterDate] = useState("");
 
@@ -117,7 +158,7 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
         // 4. Fetch match reports for cards (cartons) and goals
         const { data: effectifsData } = await supabase
           .from('tblEffectifs')
-          .select('id, nom, date_match, periode, categorie, match_events');
+          .select('id, nom, date_match, periode, categorie, match_events, joueurs');
 
         if (!isMounted) return;
 
@@ -185,24 +226,55 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
   const matchStats = React.useMemo(() => {
     // 1. Matches played by this specific player
     const playerMatches = rawAttendances.filter(
-      (a) => a.event_type === "Match" && a.status === "Présent"
+      (a) => a.event_type === "Match" && (a.status === "Présent" || a.status === "present")
     );
 
-    const careerPlayerDates = new Set(playerMatches.map((a) => a.date));
-    const careerTeamDates = new Set(teamMatchAttendances.map((a) => a.date));
+    const careerPlayerDates = new Set(playerMatches.map((a) => a.date).filter(Boolean));
+
+    // Category matches from tblEffectifs
+    const playerCat = (effectiveCategory || "").trim().toLowerCase();
+    const catEffectifs = (matchReports || []).filter((eff: any) =>
+      !playerCat || (eff.categorie || "").trim().toLowerCase() === playerCat
+    );
+
+    const careerTeamDates = new Set<string>();
+    catEffectifs.forEach((eff: any) => {
+      if (eff.date_match) careerTeamDates.add(eff.date_match);
+    });
+    const catEffectifDates = new Set(catEffectifs.map((eff: any) => eff.date_match).filter(Boolean));
+    teamMatchAttendances.forEach((a: any) => {
+      if (a.date && (catEffectifDates.size === 0 || catEffectifDates.has(a.date))) {
+        careerTeamDates.add(a.date);
+      }
+    });
+
     const careerPlayedCount = careerPlayerDates.size;
     const careerTotalMatches = Math.max(careerPlayedCount, careerTeamDates.size);
 
     let filteredPlayerMatches = playerMatches;
+    let filteredCatEffectifs = catEffectifs;
     let filteredTeamMatches = teamMatchAttendances;
 
     if (selectedSeason !== "all") {
       filteredPlayerMatches = playerMatches.filter((a) => a.saison === selectedSeason);
+      filteredCatEffectifs = catEffectifs.filter((eff: any) => {
+        const effSeason = eff.periode || (eff.date_match ? getCurrentSeason(new Date(eff.date_match)) : "");
+        return effSeason === selectedSeason;
+      });
       filteredTeamMatches = teamMatchAttendances.filter((a) => a.saison === selectedSeason);
     }
 
-    const seasonPlayerDates = new Set(filteredPlayerMatches.map((a) => a.date));
-    const seasonTeamDates = new Set(filteredTeamMatches.map((a) => a.date));
+    const seasonPlayerDates = new Set(filteredPlayerMatches.map((a) => a.date).filter(Boolean));
+    const seasonTeamDates = new Set<string>();
+    filteredCatEffectifs.forEach((eff: any) => {
+      if (eff.date_match) seasonTeamDates.add(eff.date_match);
+    });
+        const seasonEffectifDates = new Set(filteredCatEffectifs.map((eff: any) => eff.date_match).filter(Boolean));
+    filteredTeamMatches.forEach((a: any) => {
+      if (a.date && (seasonEffectifDates.size === 0 || seasonEffectifDates.has(a.date))) {
+        seasonTeamDates.add(a.date);
+      }
+    });
 
     const playedCount = seasonPlayerDates.size;
     const totalMatches = Math.max(playedCount, seasonTeamDates.size);
@@ -244,6 +316,200 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
     };
   }, [rawAttendances, teamMatchAttendances, matchReports, selectedSeason, playerId]);
 
+  const handleExportExcel = () => {
+    const player = allPlayers.find((item) => item.id === playerId);
+    const playerName = player ? getPlayerFullName(player) : "Joueur";
+    const seasonLabel = selectedSeason === "all" ? "Toutes les saisons" : `Saison ${selectedSeason}`;
+    const dateStr = new Date().toLocaleDateString("fr-FR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    // Detailed logs of attendance & matches filtered by selectedSeason
+    const filteredAttendances = rawAttendances.filter((a) => {
+      if (selectedSeason === "all") return true;
+      return a.saison === selectedSeason;
+    });
+
+    const attendancesRows = filteredAttendances.map((a) => {
+      return `<tr>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 10px; mso-number-format: '\\@';">${a.date || "-"}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 10px; mso-number-format: '\\@';">${a.event_type || "-"}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 10px; mso-number-format: '\\@';">${a.saison || "-"}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 10px; mso-number-format: '\\@';">${a.status || "-"}</td>
+      </tr>`;
+    }).join("");
+
+    const htmlContent = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+      <head>
+        <meta charset="utf-8" />
+        <!--[if gte mso 9]>
+        <xml>
+          <x:ExcelWorkbook>
+            <x:ExcelWorksheets>
+              <x:ExcelWorksheet>
+                <x:Name>Statistiques</x:Name>
+                <x:WorksheetOptions>
+                  <x:DisplayGridlines/>
+                </x:WorksheetOptions>
+              </x:ExcelWorksheet>
+            </x:ExcelWorksheets>
+          </x:ExcelWorkbook>
+        </xml>
+        <![endif]-->
+        <style>
+          body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; color: #000000; }
+          table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+          th { background-color: #f1f5f9; color: #000000; font-weight: bold; border: 1px solid #cbd5e1; padding: 6px 10px; font-size: 10.5pt; text-align: left; }
+          td { border: 1px solid #cbd5e1; padding: 5px 10px; font-size: 10pt; color: #000000; }
+          .header-main { font-size: 14pt; font-weight: bold; padding: 10px 0; border: none; }
+          .header-meta { font-size: 9.5pt; color: #475569; padding-bottom: 12px; border: none; }
+          .section-title { background-color: #f1f5f9; font-weight: bold; border: 1px solid #cbd5e1; padding: 6px 10px; }
+          .sub-th { background-color: #f8fafc; font-weight: bold; color: #334155; }
+          .num { mso-number-format: "0"; text-align: right; }
+          .text { mso-number-format: "\\@"; }
+        </style>
+      </head>
+      <body>
+        <!-- Titre Simple et Épuré -->
+        <table>
+          <tr>
+            <td colspan="4" class="header-main">
+              FC TORO — STATISTIQUES SPORTIVES INDIVIDUELLES
+            </td>
+          </tr>
+          <tr>
+            <td colspan="4" class="header-meta">
+              Date d'export : ${dateStr} • Filtrage sélectionné : ${seasonLabel}
+            </td>
+          </tr>
+        </table>
+
+        <!-- Informations Joueur -->
+        <table>
+          <thead>
+            <tr>
+              <th colspan="4" class="section-title">INFORMATIONS DU JOUEUR</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="font-weight: bold; width: 25%;" class="sub-th">Nom & Prénom</td>
+              <td style="width: 25%;" class="text">${playerName}</td>
+              <td style="font-weight: bold; width: 25%;" class="sub-th">Matricule</td>
+              <td style="width: 25%;" class="text">${player?.matricule || "-"}</td>
+            </tr>
+            <tr>
+              <td style="font-weight: bold;" class="sub-th">Catégorie</td>
+              <td class="text">${effectiveCategory || player?.categorie || "-"}</td>
+              <td style="font-weight: bold;" class="sub-th">Poste</td>
+              <td class="text">${player?.poste || "-"}</td>
+            </tr>
+            <tr>
+              <td style="font-weight: bold;" class="sub-th">Statut</td>
+              <td class="text">${player?.statut || "Actif"}</td>
+              <td style="font-weight: bold;" class="sub-th">Saison de référence</td>
+              <td class="text">${seasonLabel}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Synthèse Entraînements & Matchs (Chiffres exploitables, pas de texte mélangé) -->
+        <table>
+          <thead>
+            <tr>
+              <th colspan="2" class="section-title">ENTRAÎNEMENTS (${seasonLabel})</th>
+              <th colspan="2" class="section-title">MATCHS (${seasonLabel})</th>
+            </tr>
+            <tr class="sub-th">
+              <td style="font-weight: bold; width: 35%;">Indicateur</td>
+              <td style="font-weight: bold; width: 15%; text-align: right;">Valeur</td>
+              <td style="font-weight: bold; width: 35%;">Indicateur</td>
+              <td style="font-weight: bold; width: 15%; text-align: right;">Valeur</td>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Séances effectuées (Présent)</td>
+              <td class="num" style="font-weight: bold;">${trainingStats.present}</td>
+              <td>Matchs joués</td>
+              <td class="num" style="font-weight: bold;">${matchStats.playedCount}</td>
+            </tr>
+            <tr>
+              <td>Total séances de l'équipe</td>
+              <td class="num">${trainingStats.total}</td>
+              <td>Total matchs de l'équipe</td>
+              <td class="num">${matchStats.totalMatches}</td>
+            </tr>
+            <tr>
+              <td>Taux d'assiduité</td>
+              <td style="text-align: right; font-weight: bold;">${trainingStats.total > 0 ? Math.round((trainingStats.present / trainingStats.total) * 100) : 0}%</td>
+              <td>Buts marqués</td>
+              <td class="num" style="font-weight: bold;">${matchStats.goals}</td>
+            </tr>
+            <tr>
+              <td>En retard</td>
+              <td class="num">${trainingStats.late}</td>
+              <td>Passes décisives</td>
+              <td class="num">${matchStats.assists}</td>
+            </tr>
+            <tr>
+              <td>Absences</td>
+              <td class="num">${trainingStats.absent}</td>
+              <td>Cartons jaunes</td>
+              <td class="num">${matchStats.yellowCards}</td>
+            </tr>
+            <tr>
+              <td>Blessures</td>
+              <td class="num">${trainingStats.injured}</td>
+              <td>Cartons rouges</td>
+              <td class="num">${matchStats.redCards}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        ${filteredAttendances.length > 0 ? `
+        <!-- Historique Détaillé Exploitable -->
+        <table>
+          <thead>
+            <tr>
+              <th colspan="4" class="section-title">HISTORIQUE DES PARTICIPATIONS (${filteredAttendances.length} enregistrements)</th>
+            </tr>
+            <tr class="sub-th">
+              <th style="width: 25%;">Date</th>
+              <th style="width: 25%;">Type d'événement</th>
+              <th style="width: 25%;">Saison</th>
+              <th style="width: 25%;">Statut</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${attendancesRows}
+          </tbody>
+        </table>
+        ` : ''}
+      </body>
+      </html>
+    `;
+
+        const cleanPlayerSlug = (player?.nom || "joueur").toLowerCase().replace(/[^a-z0-9]/gi, "_");
+    const cleanSeasonSlug = (selectedSeason || "all").toLowerCase().replace(/[^a-z0-9]/gi, "_");
+    const fileName = `stats_${cleanPlayerSlug}_${cleanSeasonSlug}.xls`;
+
+    const blob = new Blob([htmlContent], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       {/* Contrôle global de la saison pour Assiduité & Matchs */}
@@ -258,23 +524,39 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="sports-season-filter" className="text-xs font-bold text-gray-600 dark:text-gray-300 whitespace-nowrap">
-            Filtrer par saison :
-          </label>
-          <select
-            id="sports-season-filter"
-            value={selectedSeason}
-            onChange={(e) => setSelectedSeason(e.target.value)}
-            className="bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white text-xs font-bold rounded-lg px-3 py-1.5 outline-none shadow-xs cursor-pointer focus:border-brand-500 transition-colors"
-          >
-            <option value="all">Toutes les saisons</option>
-            {availableAttendanceSeasons.map((s) => (
-              <option key={s} value={s}>
-                Saison {s}
-              </option>
-            ))}
-          </select>
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap sm:flex-nowrap">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors cursor-pointer"
+              title="Exporter les statistiques sportives de ce joueur en Excel"
+            >
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              <span>Exporter Excel</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="sports-season-filter" className="text-xs font-bold text-gray-600 dark:text-gray-300 whitespace-nowrap">
+              Filtrer par saison :
+            </label>
+            <select
+              id="sports-season-filter"
+              value={selectedSeason}
+              onChange={(e) => setSelectedSeason(e.target.value)}
+              className="bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white text-xs font-bold rounded-lg px-3 py-1.5 outline-none shadow-xs cursor-pointer focus:border-brand-500 transition-colors"
+            >
+              <option value="all">Toutes les saisons</option>
+              {availableAttendanceSeasons.map((s) => (
+                <option key={s} value={s}>
+                  Saison {s}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -452,11 +734,14 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
                       </div>
 
                       {/* Action buttons */}
-                      {parsed && (
-                        <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
+                        {parsed && (
                           <button
                             type="button"
-                            onClick={() => setSelectedEvaluation(parsed)}
+                            onClick={() => {
+                              setSelectedEvaluation(parsed);
+                              setSelectedRecordId(ev.id);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0a2347] text-white text-xs font-bold hover:bg-[#0d2d62] transition-colors shadow-xs"
                           >
                             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -465,8 +750,20 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
                             </svg>
                             Ouvrir
                           </button>
-                        </div>
-                      )}
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEvaluation(ev.id)}
+                            title="Supprimer la fiche d'évaluation"
+                            className="inline-flex items-center justify-center p-2 rounded-lg text-red-600 hover:text-white hover:bg-red-600 bg-red-50 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-600 dark:hover:text-white transition-colors shadow-xs"
+                          >
+                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -645,19 +942,36 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
                         </div>
                       </div>
 
-                      {parsed && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEvaluation(parsed)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0a2347] text-white text-xs font-bold hover:bg-[#0d2d62] transition-colors shadow-xs shrink-0"
-                        >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                          </svg>
-                          Ouvrir
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {parsed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedEvaluation(parsed);
+                              setSelectedRecordId(ev.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0a2347] text-white text-xs font-bold hover:bg-[#0d2d62] transition-colors shadow-xs shrink-0"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                            </svg>
+                            Ouvrir
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEvaluation(ev.id)}
+                            title="Supprimer la fiche d'évaluation"
+                            className="inline-flex items-center justify-center p-2 rounded-lg text-red-600 hover:text-white hover:bg-red-600 bg-red-50 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-600 dark:hover:text-white transition-colors shadow-xs shrink-0"
+                          >
+                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -671,18 +985,28 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
       {selectedEvaluation && (
         <Modal
           isOpen={!!selectedEvaluation}
-          onClose={() => setSelectedEvaluation(null)}
+          onClose={() => {
+            setSelectedEvaluation(null);
+            setSelectedRecordId(null);
+          }}
           className="max-w-4xl mx-auto w-full"
         >
           <div className="p-6 max-h-[90vh] overflow-y-auto">
             <OfficialEvaluationSheet
               data={selectedEvaluation}
               showPdgSignature={true} // Visible for SuperAdmin & Print!
-              onClose={() => setSelectedEvaluation(null)}
+              isAdmin={isAdmin}
+              onDelete={isAdmin && selectedRecordId ? () => handleDeleteEvaluation(selectedRecordId) : undefined}
+              onClose={() => {
+                setSelectedEvaluation(null);
+                setSelectedRecordId(null);
+              }}
             />
           </div>
         </Modal>
       )}
+
+      <ConfirmComponent />
     </div>
   );
 };

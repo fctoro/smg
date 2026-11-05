@@ -307,9 +307,11 @@ export const PlayerViewModal: React.FC<PlayerViewModalProps> = ({
                      `⚠️ Solde dû : ${formatClubCurrency(finSummary.balance, finSummary.devise)}`}
                   </span>
                 )}
-                <span className="text-xs text-gray-400">
-                  • Inscrit le {formatClubDate(player.dateInscription)}
-                </span>
+                {!isConfidential && (
+                  <span className="text-xs text-gray-400">
+                    • Inscrit le {formatClubDate(player.dateInscription)}
+                  </span>
+                )}
               </div>
             </div>
           </div>

@@ -3,7 +3,7 @@ import { ConfirmModal } from "@/components/ui/modal/ConfirmModal";
 
 type ConfirmOptions = {
   title: string;
-  message: string;
+  message: React.ReactNode;
   onConfirm: () => void;
   isDestructive?: boolean;
   confirmText?: string;

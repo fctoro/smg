@@ -56,6 +56,7 @@ interface PlayerTableProps {
   exportButton?: React.ReactNode | ((filteredPlayers: Player[]) => React.ReactNode);
   availableCategories?: string[];
   playerMatchCounts?: Map<string, number>;
+  hideStatusFilter?: boolean;
 }
 
 export default function PlayerTable({
@@ -74,6 +75,7 @@ export default function PlayerTable({
   exportButton,
   availableCategories,
   playerMatchCounts,
+  hideStatusFilter = false,
 }: PlayerTableProps) {
   const { hydrated, payments } = useClubData();
 
@@ -262,7 +264,9 @@ export default function PlayerTable({
         const programmeMatches =
           selectedProgramme === "all" || player.programme === selectedProgramme;
         const statusMatches =
-          selectedStatus === "all" || player.statut === selectedStatus;
+          hideStatusFilter ||
+          selectedStatus === "all" ||
+          player.statut === selectedStatus;
         return nameMatches && categoryMatches && seasonMatches && programmeMatches && statusMatches;
       })
       .sort((a, b) => {
@@ -282,7 +286,7 @@ export default function PlayerTable({
         const prenomB = (b.prenom || "").trim();
         return prenomA.localeCompare(prenomB, "fr", { sensitivity: "base" });
       });
-  }, [players, searchQuery, selectedCategory, selectedSeason, selectedProgramme, selectedStatus]);
+  }, [players, searchQuery, selectedCategory, selectedSeason, selectedProgramme, selectedStatus, hideStatusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredPlayers.length / currentPageSize));
 
@@ -339,7 +343,7 @@ export default function PlayerTable({
 
       {/* Barre d'outils de filtres responsive */}
       {showToolbar ? (
-        <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 w-full max-w-full min-w-0">
+        <div className={`mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 ${hideStatusFilter ? "xl:grid-cols-4" : "xl:grid-cols-5"} w-full max-w-full min-w-0`}>
           <div className="min-w-0 w-full max-w-full">
             <input
               value={searchQuery}
@@ -390,17 +394,19 @@ export default function PlayerTable({
               ))}
             </select>
           </div>
-          <div className="min-w-0 w-full max-w-full">
-            <select
-              value={selectedStatus}
-              onChange={(event) => setSelectedStatus(event.target.value)}
-              className="h-11 w-full min-w-0 max-w-full truncate rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
-            >
-              <option value="all">Tous statuts</option>
-              <option value="actif">Actif</option>
-              <option value="inactif">Inactif</option>
-            </select>
-          </div>
+          {!hideStatusFilter && (
+            <div className="min-w-0 w-full max-w-full">
+              <select
+                value={selectedStatus}
+                onChange={(event) => setSelectedStatus(event.target.value)}
+                className="h-11 w-full min-w-0 max-w-full truncate rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+              >
+                <option value="all">Tous statuts</option>
+                <option value="actif">Actif</option>
+                <option value="inactif">Inactif</option>
+              </select>
+            </div>
+          )}
         </div>
       ) : null}
 

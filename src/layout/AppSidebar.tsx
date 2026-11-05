@@ -35,6 +35,47 @@ type NavItem = {
   subItems?: { name: string; path: string; pro?: boolean; new?: boolean }[];
 };
 
+
+const SoccerBallIcon = () => (
+  <svg
+    className="w-5 h-5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7l4.76 3.45l-1.76 5.55h-6l-1.76 -5.55z" />
+    <path d="M12 7v-4" />
+    <path d="M15 16l4 3" />
+    <path d="M9 16l-4 3" />
+    <path d="M16.76 10.45l3.5 -1.5" />
+    <path d="M7.24 10.45l-3.5 -1.5" />
+  </svg>
+);
+
+const SoccerPitchIcon = () => (
+  <svg
+    className="w-5 h-5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <rect x="2.5" y="4" width="19" height="16" rx="2" />
+    <line x1="12" y1="4" x2="12" y2="20" />
+    <circle cx="12" cy="12" r="3" />
+    <path d="M2.5 8h3.5v8H2.5" />
+    <path d="M21.5 8h-3.5v8h3.5" />
+    <path d="M6 10.5a2 2 0 0 1 0 3" />
+    <path d="M18 10.5a2 2 0 0 0 0 3" />
+  </svg>
+);
+
 const AquaSpaceIcon = () => (
   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.8">
     <path strokeLinecap="round" strokeLinejoin="round" d="M3 15c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M3 19c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M3 11c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2" />
@@ -140,7 +181,7 @@ const coachNavItems: NavItem[] = [
     path: "/coach",
   },
   {
-    icon: <UserCircleIcon />,
+    icon: <SoccerPitchIcon />,
     name: "Tactiques & Terrain",
     path: "/coach?tab=tactiques",
   },
@@ -150,7 +191,7 @@ const coachNavItems: NavItem[] = [
     path: "/coach?tab=effectif",
   },
   {
-    icon: <DocsIcon />,
+    icon: <SoccerBallIcon />,
     name: "Matchs",
     path: "/coach?tab=effectifs",
   },
@@ -220,7 +261,7 @@ const AppSidebar: React.FC = () => {
       // Coach: always show coach items first, then any extra admin sections granted by super admin
       const grantedAdminSections = adminNavItems
         .filter(checkAccess)
-        .filter((adminItem) => !coachNavItems.some((coachItem) => coachItem.name === adminItem.name));
+        .filter((adminItem) => adminItem.name !== "Dashboard" && !coachNavItems.some((coachItem) => coachItem.name === adminItem.name));
       return [...coachNavItems, ...grantedAdminSections];
     }
     return adminNavItems.filter(checkAccess);
@@ -341,7 +382,7 @@ const AppSidebar: React.FC = () => {
           !isExpanded && !isHovered ? "lg:justify-center" : "justify-start"
         }`}
       >
-        <Link href={inCoachArea ? "/coach" : "/dashboard"}>
+        <Link href={isCoach ? "/coach" : "/dashboard"}>
           {isExpanded || isHovered || isMobileOpen ? (
             <div className="flex items-center gap-3">
               <Image
@@ -384,7 +425,7 @@ const AppSidebar: React.FC = () => {
                 }`}
               >
                 {isExpanded || isHovered || isMobileOpen ? (
-                  inCoachArea ? "Menu Coach" : "Menu Principal"
+                  isCoach || inCoachArea ? "Menu Coach" : "Menu Principal"
                 ) : (
                   <HorizontaLDots />
                 )}

@@ -14,6 +14,18 @@ export async function fetchEffectifsByCoach(coachEmail: string): Promise<Effecti
   }
   return data as Effectif[];
 }
+export async function fetchAllEffectifs(): Promise<Effectif[]> {
+  const { data, error } = await supabase
+    .from("tblEffectifs")
+    .select("*")
+    .order("date_match", { ascending: false });
+
+  if (error) {
+    return [];
+  }
+  return data as Effectif[];
+}
+
 
 export async function fetchEffectifById(id: string): Promise<Effectif | null> {
   const { data, error } = await supabase
@@ -29,7 +41,24 @@ export async function fetchEffectifById(id: string): Promise<Effectif | null> {
 }
 
 export async function createEffectif(effectif: Omit<Effectif, "id" | "created_at">): Promise<{ error?: string; data?: Effectif }> {
-  const { data, error } = await supabase.from("tblEffectifs").insert([effectif]).select().single();
+  let { data, error } = await supabase.from("tblEffectifs").insert([effectif]).select().single();
+  if (error && (effectif.staff_technique !== undefined || effectif.tactique_plan !== undefined)) {
+    const errorMsg = error.message || "";
+    if (
+      errorMsg.includes("staff_technique") || 
+      errorMsg.includes("tactique_plan") || 
+      errorMsg.includes("column") || 
+      errorMsg.includes("schema cache")
+    ) {
+      const fallback = { ...effectif };
+      delete fallback.staff_technique;
+      delete fallback.tactique_plan;
+      const fallbackResult = await supabase.from("tblEffectifs").insert([fallback]).select().single();
+      if (!fallbackResult.error) {
+        return { data: fallbackResult.data as Effectif };
+      }
+    }
+  }
   if (error) {
     return { error: error.message };
   }
@@ -37,7 +66,24 @@ export async function createEffectif(effectif: Omit<Effectif, "id" | "created_at
 }
 
 export async function updateEffectif(id: string, updates: Partial<Effectif>): Promise<{ error?: string; data?: Effectif }> {
-  const { data, error } = await supabase.from("tblEffectifs").update(updates).eq("id", id).select().single();
+  let { data, error } = await supabase.from("tblEffectifs").update(updates).eq("id", id).select().single();
+  if (error && (updates.staff_technique !== undefined || updates.tactique_plan !== undefined)) {
+    const errorMsg = error.message || "";
+    if (
+      errorMsg.includes("staff_technique") || 
+      errorMsg.includes("tactique_plan") || 
+      errorMsg.includes("column") || 
+      errorMsg.includes("schema cache")
+    ) {
+      const fallbackUpdates = { ...updates };
+      delete fallbackUpdates.staff_technique;
+      delete fallbackUpdates.tactique_plan;
+      const fallbackResult = await supabase.from("tblEffectifs").update(fallbackUpdates).eq("id", id).select().single();
+      if (!fallbackResult.error) {
+        return { data: fallbackResult.data as Effectif };
+      }
+    }
+  }
   if (error) {
     return { error: error.message };
   }

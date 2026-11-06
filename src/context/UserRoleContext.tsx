@@ -35,7 +35,7 @@ interface UserRoleContextType {
 const getDefaultSectionsForRole = (normalizedRole: string): string[] => {
   switch (normalizedRole) {
     case "coach":
-      return ["Dashboard", "Joueurs", "Evenements"];
+      return ["Joueurs", "Evenements"];
     case "finance":
       return ["Dashboard", "Paiements", "Factures"];
     default:
@@ -54,7 +54,7 @@ export const UserRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return saved as UserRole;
       }
     }
-    return "admin";
+    return "coach";
   });
 
   const [userEmail, setUserEmail] = useState<string>(() => {
@@ -172,7 +172,7 @@ export const UserRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return;
         }
 
-        setRoleState("admin");
+        setRoleState("coach");
       }
     } catch (e) {
       // Keep initial state
@@ -186,8 +186,8 @@ export const UserRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (event === "SIGNED_IN" || event === "USER_UPDATED") {
         syncUserRole();
       } else if (event === "SIGNED_OUT") {
-        setRoleState("admin");
-        setUserSections(ALL_SECTIONS);
+        setRoleState("coach");
+        setUserSections([]);
         setUserCategories([]);
         setUserEmail("");
         if (typeof window !== "undefined") {

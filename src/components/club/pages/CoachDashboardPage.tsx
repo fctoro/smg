@@ -9,7 +9,6 @@ import { Effectif } from "@/types/club";
 import { fetchEffectifsByCoach, deleteEffectif } from "@/lib/club/effectifs";
 import { PasswordConfirmModal } from "../modals/PasswordConfirmModal";
 import Link from "next/link";
-import { GroupIcon } from "@/icons";
 import Pagination from "@/components/tables/Pagination";
 
 import { CardSkeleton } from "@/components/ui/skeleton/Skeleton";
@@ -52,8 +51,7 @@ export default function CoachDashboardPage() {
   if (!hydrated) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <CardSkeleton />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <CardSkeleton />
           <CardSkeleton />
           <CardSkeleton />
@@ -68,10 +66,10 @@ export default function CoachDashboardPage() {
   );
 
   // Compute metrics
-  const totalPlayers = coachPlayers.length;
-  const activePlayers = coachPlayers.filter(
+  const activeCoachPlayers = coachPlayers.filter(
     (p) => !p.statut || p.statut === "actif"
-  ).length;
+  );
+  const activePlayers = activeCoachPlayers.length;
   const injuredPlayers = coachPlayers.filter((p) => p.statut === "blesse").length;
   const suspendedPlayers = coachPlayers.filter((p) => p.statut === "suspendu").length;
 
@@ -79,13 +77,13 @@ export default function CoachDashboardPage() {
     (p) => p.statut === "blesse" || p.statut === "suspendu"
   );
 
-  // Calculate position counts
-  const countPosition = (posStr: string) => coachPlayers.filter((p) => {
+  // Calculate position counts among active players
+  const countPosition = (posStr: string) => activeCoachPlayers.filter((p) => {
     const pStr = (p.poste || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     return pStr.includes(posStr.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
   }).length;
 
-  const countGK = coachPlayers.filter((p) => {
+  const countGK = activeCoachPlayers.filter((p) => {
     const pStr = (p.poste || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     return pStr.includes("gardien") || pStr === "gk";
   }).length;
@@ -105,20 +103,7 @@ export default function CoachDashboardPage() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {/* Effectif Total */}
-        <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900">
-          <div className="flex items-center gap-4">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center text-blue-600 dark:text-blue-400">
-              <GroupIcon className="h-7 w-7" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Effectif Total</p>
-              <h4 className="text-2xl font-bold text-gray-900 dark:text-white">{totalPlayers}</h4>
-            </div>
-          </div>
-        </div>
-
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {/* Joueurs Actifs (Vert) */}
         <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900">
           <div className="flex items-center gap-4">
@@ -178,7 +163,7 @@ export default function CoachDashboardPage() {
               </p>
             </div>
             <span className="self-start sm:self-auto px-3 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-              {totalPlayers} joueurs au total
+              {activePlayers} joueurs disponibles
             </span>
           </div>
 

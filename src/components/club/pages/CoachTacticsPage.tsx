@@ -13,7 +13,7 @@ import {
   TacticalRole,
 } from "@/data/club/coach-formations";
 import { getPlayerFullName } from "@/lib/club/metrics";
-import { getTacticalPlan } from "@/lib/club/tactics";
+import { getTacticalPlan, getSavedPlans, SavedTacticalPlan, StaffMember, getCategoryTeamSize } from "@/lib/club/tactics";
 import { fetchEffectifById, updateEffectif, fetchEffectifsByCoach } from "@/lib/club/effectifs";
 import { Player, Effectif } from "@/types/club";
 import { useRouter } from "next/navigation";
@@ -30,20 +30,7 @@ type FormationSlot = {
   y: number;
 };
 
-const getCategoryTeamSize = (categoryName: string): number => {
-  if (!categoryName || categoryName === "all") return 11;
-  const cat = categoryName.toLowerCase().trim();
-  if (cat.includes("u8") || cat.includes("u-8") || cat.includes("ti toro") || cat.includes("u7") || cat.includes("u9")) {
-    return 5;
-  }
-  if (cat.includes("u10") || cat.includes("u-10") || cat.includes("u11")) {
-    return 8;
-  }
-  if (cat.includes("u12") || cat.includes("u-12")) {
-    return 9;
-  }
-  return 11;
-};
+export { getCategoryTeamSize };
 
 const fallbackFormation = fifaFormations[0];
 
@@ -317,6 +304,28 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   const originalSquadIds = useRef<string[]>([]);
   const originalAssignments = useRef<Record<string, string>>({});
 
+  const isMatchRecorded = Boolean(effectif && effectif.score_toro !== null && effectif.score_toro !== undefined);
+
+  // Checks whether the effectif has unsaved changes or needs initial official save
+  const isDirty = useMemo(() => {
+    if (isMatchRecorded) {
+      return false;
+    }
+    if (!effectif) {
+      return hasUnsavedChanges;
+    }
+    // If effectif has never had an official tactic saved, it needs an initial save
+    if (!effectif.tactique_id) {
+      return true;
+    }
+    return Boolean(
+      hasUnsavedChanges ||
+      isEffectifModified ||
+      JSON.stringify(assignments) !== JSON.stringify(originalAssignments.current) ||
+      JSON.stringify(squadIds) !== JSON.stringify(originalSquadIds.current)
+    );
+  }, [isMatchRecorded, effectif, hasUnsavedChanges, isEffectifModified, assignments, squadIds]);
+
   const [isPlanLoaded, setIsPlanLoaded] = useState(false);
   const { userEmail, userCategories } = useUserRole();
   const [coachRosters, setCoachRosters] = useState<Effectif[]>([]);
@@ -330,19 +339,37 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   const [customJerseyNumbers, setCustomJerseyNumbers] = useState<Record<string, string>>({});
   const exportCardRef = useRef<HTMLDivElement>(null);
 
+  // Staff technique state
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [isAddingStaff, setIsAddingStaff] = useState(false);
+  const [newStaffRole, setNewStaffRole] = useState("Entraîneur");
+  const [customStaffRole, setCustomStaffRole] = useState("");
+  const [newStaffName, setNewStaffName] = useState("");
+
   // Category filter state
   const availableCategories = useMemo(() => {
     let cats = userCategories && userCategories.length > 0 ? [...userCategories] : [];
     if (cats.length === 0) {
       cats = Array.from(new Set(players.map((p) => p.categorie).filter(Boolean)));
     }
+    coachRosters.forEach((r) => {
+      if (r.categorie && !cats.includes(r.categorie)) {
+        cats.push(r.categorie);
+      }
+    });
     if (effectif?.categorie && !cats.includes(effectif.categorie)) {
       cats.push(effectif.categorie);
     }
     return Array.from(new Set(cats)).sort();
-  }, [userCategories, players, effectif]);
+  }, [userCategories, players, coachRosters, effectif]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
+
+  const filteredCoachRosters = useMemo(() => {
+    if (!selectedCategory || selectedCategory === "all") return coachRosters;
+    const cat = selectedCategory.trim().toLowerCase();
+    return coachRosters.filter((r) => (r.categorie || "").trim().toLowerCase() === cat);
+  }, [coachRosters, selectedCategory]);
 
   useEffect(() => {
     if (userCategories && userCategories.length > 0) {
@@ -372,11 +399,67 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
           originalSquadIds.current = data.joueurs || [];
           
           const planKey = data.tactique_id || effectifId;
-          const plan = getTacticalPlan(planKey);
-          if (plan) {
-            setFormationId(plan.formationId);
-            setAssignments(plan.assignments);
-            originalAssignments.current = plan.assignments || {};
+          
+          // 1. Détecter le plan tactique depuis la base de données (tactique_plan ou match_events) avec fallback localStorage
+          const dbTacticalEvent = (Array.isArray(data.match_events) ? data.match_events : []).find(
+            (e: any) => e.type === "tactique_plan"
+          );
+          const rawPlan = data.tactique_plan || dbTacticalEvent || getTacticalPlan(planKey);
+
+          // 2. Détecter le staff technique depuis la base de données (staff_technique ou match_events) avec fallback localStorage
+          const dbStaffEvent = (Array.isArray(data.match_events) ? data.match_events : []).find(
+            (e: any) => e.type === "staff_list"
+          );
+          let loadedStaff: StaffMember[] = [];
+          if (Array.isArray(data.staff_technique) && data.staff_technique.length > 0) {
+            loadedStaff = data.staff_technique;
+          } else if (Array.isArray(dbStaffEvent?.staff) && dbStaffEvent.staff.length > 0) {
+            loadedStaff = dbStaffEvent.staff;
+          } else if (rawPlan?.staff && Array.isArray(rawPlan.staff) && rawPlan.staff.length > 0) {
+            loadedStaff = rawPlan.staff;
+          } else {
+            const cached = localStorage.getItem(`fctoro_coach_staff_${planKey}`);
+            try {
+              loadedStaff = cached ? JSON.parse(cached) : [];
+            } catch (e) {
+              loadedStaff = [];
+            }
+          }
+          setStaffMembers(loadedStaff);
+
+          if (rawPlan) {
+            if (rawPlan.formationId) setFormationId(rawPlan.formationId);
+            if (rawPlan.assignments) {
+              setAssignments(rawPlan.assignments);
+              originalAssignments.current = rawPlan.assignments;
+            } else {
+              originalAssignments.current = {};
+            }
+            if (rawPlan.customJerseyNumbers) {
+              setCustomJerseyNumbers(rawPlan.customJerseyNumbers);
+            }
+
+            // Synchroniser vers localStorage pour un accès instantané hors-ligne
+            try {
+              const storedPlans = getSavedPlans();
+              const existingIdx = storedPlans.findIndex((p: SavedTacticalPlan) => p.id === planKey);
+              const consolidatedPlan: SavedTacticalPlan = {
+                id: planKey,
+                name: data.nom || "Plan",
+                formationId: rawPlan.formationId || "4-3-3",
+                assignments: rawPlan.assignments || {},
+                benchIds: rawPlan.benchIds || [],
+                staff: loadedStaff,
+                customJerseyNumbers: rawPlan.customJerseyNumbers,
+                createdAt: rawPlan.createdAt || new Date().toISOString(),
+              };
+              if (existingIdx !== -1) {
+                storedPlans[existingIdx] = consolidatedPlan;
+              } else {
+                storedPlans.push(consolidatedPlan);
+              }
+              localStorage.setItem("fctoro_coach_plans", JSON.stringify(storedPlans));
+            } catch (e) {}
           } else {
             originalAssignments.current = {};
           }
@@ -394,9 +477,25 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
         const restoredSquad = [...new Set([...starterIds, ...savedBenchIds])];
         setSquadIds(restoredSquad);
         originalSquadIds.current = restoredSquad;
+        if (plan.staff && Array.isArray(plan.staff)) {
+          setStaffMembers(plan.staff);
+        } else {
+          const cached = localStorage.getItem(`fctoro_coach_staff_${planId}`);
+          try {
+            setStaffMembers(cached ? JSON.parse(cached) : []);
+          } catch (e) {
+            setStaffMembers([]);
+          }
+        }
       } else {
         originalAssignments.current = {};
         originalSquadIds.current = [];
+        const cached = localStorage.getItem(`fctoro_coach_staff_${planId}`);
+        try {
+          setStaffMembers(cached ? JSON.parse(cached) : []);
+        } catch (e) {
+          setStaffMembers([]);
+        }
       }
       setIsPlanLoaded(true);
     } else {
@@ -482,7 +581,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
       if (Object.keys(assignments).length === 0) {
         const rosterPlayerIds = effectif.joueurs || [];
         const newAssignments: Record<string, string> = {};
-        const starters = rosterPlayerIds.slice(0, 11);
+        const starters = rosterPlayerIds.slice(0, slots.length);
         
         starters.forEach((pid, index) => {
           if (slots[index]) {
@@ -552,6 +651,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   // --- Squad Management ---
 
   const addToBench = (playerId: string) => {
+    if (isMatchRecorded) return;
     if (squadIds.length >= 25) { alert("Limite de 25 joueurs au total."); return; }
     if (!squadIds.includes(playerId)) {
       setSquadIds(prev => [...prev, playerId]);
@@ -561,6 +661,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const removeFromSquad = (playerId: string) => {
+    if (isMatchRecorded) return;
     setSquadIds(prev => prev.filter(id => id !== playerId));
     setAssignments(prev => {
       const next = { ...prev };
@@ -571,7 +672,30 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
     if (effectif) setIsEffectifModified(true);
   };
 
+  const handleRemovePlayerWithConfirm = (player: any) => {
+    if (isMatchRecorded) return;
+    confirm({
+      title: "Retirer le joueur",
+      message: (
+        <div className="space-y-2">
+          <p>
+            Voulez-vous vraiment retirer <strong className="text-gray-900 dark:text-white">{getPlayerFullName(player)}</strong> du banc / de la composition ?
+          </p>
+          <p className="text-amber-600 dark:text-amber-400 font-semibold text-xs flex items-center gap-1.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 p-2 rounded-lg">
+            <span>⚠️</span>
+            <span>Attention : si vous le retirez, vous serez obligé de recommencer la composition.</span>
+          </p>
+        </div>
+      ),
+      confirmText: "Retirer",
+      cancelText: "Annuler",
+      isDestructive: true,
+      onConfirm: () => removeFromSquad(player.id),
+    });
+  };
+
   const clearField = () => {
+    if (isMatchRecorded) return;
     if (Object.keys(assignments).length === 0) return;
     if (window.confirm("Voulez-vous vraiment retirer tous les joueurs du terrain ?")) {
       setAssignments({});
@@ -581,6 +705,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const autoBenchRemaining = () => {
+    if (isMatchRecorded) return;
     if (remainingPlayers.length === 0) return;
     const currentCount = squadIds.length;
     const spaceLeft = 25 - currentCount;
@@ -595,12 +720,17 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const handleDragStart = (e: React.DragEvent, playerId: string) => {
+    if (isMatchRecorded) {
+      e.preventDefault();
+      return;
+    }
     e.dataTransfer.setData("playerId", playerId);
     e.dataTransfer.effectAllowed = "move";
   };
 
   const handleDropOnBench = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isMatchRecorded) return;
     const playerId = e.dataTransfer.getData("playerId");
     if (!playerId) return;
     setAssignments(prev => {
@@ -614,6 +744,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
 
   const handleDropOnSlot = (e: React.DragEvent, targetSlotId: string) => {
     e.preventDefault();
+    if (isMatchRecorded) return;
     const playerId = e.dataTransfer.getData("playerId");
     if (!playerId) return;
     if (squadIds.length >= 25 && !squadIds.includes(playerId)) { alert("Limite de 25 joueurs."); return; }
@@ -630,6 +761,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
 
   const handleDropOnRemaining = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isMatchRecorded) return;
     const playerId = e.dataTransfer.getData("playerId");
     if (!playerId) return;
     removeFromSquad(playerId);
@@ -707,7 +839,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const saveEffectifMatch = async () => {
-    if (!effectif) return;
+    if (!effectif || isMatchRecorded) return;
     
     const isDirty = 
       hasUnsavedChanges || 
@@ -731,6 +863,17 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
         const newJoueurs: string[] = [...new Set(squadIds)].slice(0, 25);
 
         // 1. Save tactical plan to localStorage under effectif.id
+        const tacticalPlanPayload: SavedTacticalPlan = {
+          id: effectif.id,
+          name: effectif.nom,
+          formationId: formationId,
+          assignments: assignments,
+          benchIds: benchPlayers.map((p) => p.id),
+          staff: staffMembers,
+          customJerseyNumbers: customJerseyNumbers,
+          createdAt: new Date().toISOString(),
+        };
+
         const stored = localStorage.getItem("fctoro_coach_plans");
         let plans = [];
         if (stored) {
@@ -740,35 +883,144 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
           } catch (e) {}
         }
         plans = plans.filter((p: any) => p.id !== effectif.id);
-        plans.push({
-          id: effectif.id,
-          name: effectif.nom,
-          formationId: formationId,
-          assignments: assignments,
-          benchIds: benchPlayers.map(p => p.id),
-          createdAt: new Date().toISOString()
-        });
+        plans.push(tacticalPlanPayload);
         localStorage.setItem("fctoro_coach_plans", JSON.stringify(plans));
+        localStorage.setItem(`fctoro_coach_staff_${effectif.id}`, JSON.stringify(staffMembers));
 
-        // 2. Save roster players and plan reference to Supabase
+        // 2. Prepare match_events preserving match report events and updating tactical plan & staff
+        const existingEvents = Array.isArray(effectif.match_events) ? effectif.match_events : [];
+        const cleanedEvents = existingEvents.filter(
+          (e: any) => e.type !== "tactique_plan" && e.type !== "staff_list"
+        );
+        const updatedMatchEvents = [
+          ...cleanedEvents,
+          {
+            type: "tactique_plan",
+            formationId: formationId,
+            assignments: assignments,
+            benchIds: benchPlayers.map((p) => p.id),
+            staff: staffMembers,
+            customJerseyNumbers: customJerseyNumbers,
+          },
+          {
+            type: "staff_list",
+            staff: staffMembers,
+          },
+        ];
+
+        // 3. Save roster players, tactical plan, staff to Supabase
         const { error } = await updateEffectif(effectif.id, { 
           joueurs: newJoueurs,
-          tactique_id: effectif.id
+          tactique_id: effectif.id,
+          match_events: updatedMatchEvents,
+          staff_technique: staffMembers,
+          tactique_plan: tacticalPlanPayload,
         });
 
         setIsSavingEffectif(false);
         if (!error) {
           setIsEffectifModified(false);
           setHasUnsavedChanges(false);
-          setEffectif({ ...effectif, joueurs: newJoueurs, tactique_id: effectif.id });
+          setEffectif({ 
+            ...effectif, 
+            joueurs: newJoueurs, 
+            tactique_id: effectif.id,
+            match_events: updatedMatchEvents,
+            staff_technique: staffMembers,
+            tactique_plan: tacticalPlanPayload,
+          });
           originalSquadIds.current = newJoueurs;
           originalAssignments.current = assignments;
-          alert("Effectif et plan tactique sauvegardés avec succès !");
+          alert("Effectif, composition tactique et staff enregistrés avec succès dans la base de données !");
         } else {
           alert("Erreur lors de la sauvegarde.");
         }
       }
     });
+  };
+
+  const handleAddStaff = () => {
+    if (!newStaffName.trim()) return;
+    const finalRole = newStaffRole === "Autre" ? customStaffRole.trim() || "Staff" : newStaffRole;
+    const newMember: StaffMember = {
+      id: `staff_${Date.now()}_${Math.random().toString(36).substring(7)}`,
+      role: finalRole,
+      name: newStaffName.trim(),
+    };
+    const updated = [...staffMembers, newMember];
+    setStaffMembers(updated);
+    setNewStaffName("");
+    setCustomStaffRole("");
+    setIsAddingStaff(false);
+
+    const key = effectif?.id || planId || "default";
+    localStorage.setItem(`fctoro_coach_staff_${key}`, JSON.stringify(updated));
+
+    const stored = localStorage.getItem("fctoro_coach_plans");
+    if (stored) {
+      try {
+        let plans = JSON.parse(stored);
+        if (Array.isArray(plans)) {
+          const idx = plans.findIndex((p: any) => p.id === key);
+          if (idx !== -1) {
+            plans[idx].staff = updated;
+            localStorage.setItem("fctoro_coach_plans", JSON.stringify(plans));
+          }
+        }
+      } catch (e) {}
+    }
+
+    if (effectif?.id) {
+      const existingEvents = Array.isArray(effectif.match_events) ? effectif.match_events : [];
+      const cleanedEvents = existingEvents.filter((e: any) => e.type !== "staff_list");
+      const updatedEvents = [...cleanedEvents, { type: "staff_list", staff: updated }];
+      updateEffectif(effectif.id, {
+        staff_technique: updated,
+        match_events: updatedEvents,
+      });
+      setEffectif((prev) => prev ? {
+        ...prev,
+        staff_technique: updated,
+        match_events: updatedEvents,
+      } : prev);
+    }
+  };
+
+  const handleRemoveStaff = (staffId: string) => {
+    const updated = staffMembers.filter((s) => s.id !== staffId);
+    setStaffMembers(updated);
+
+    const key = effectif?.id || planId || "default";
+    localStorage.setItem(`fctoro_coach_staff_${key}`, JSON.stringify(updated));
+
+    const stored = localStorage.getItem("fctoro_coach_plans");
+    if (stored) {
+      try {
+        let plans = JSON.parse(stored);
+        if (Array.isArray(plans)) {
+          const idx = plans.findIndex((p: any) => p.id === key);
+          if (idx !== -1) {
+            plans[idx].staff = updated;
+            localStorage.setItem("fctoro_coach_plans", JSON.stringify(plans));
+          }
+        }
+      } catch (e) {}
+    }
+
+    if (effectif?.id) {
+      const existingEvents = Array.isArray(effectif.match_events) ? effectif.match_events : [];
+      const cleanedEvents = existingEvents.filter((e: any) => e.type !== "staff_list");
+      const updatedEvents = [...cleanedEvents, { type: "staff_list", staff: updated }];
+      updateEffectif(effectif.id, {
+        staff_technique: updated,
+        match_events: updatedEvents,
+      });
+      setEffectif((prev) => prev ? {
+        ...prev,
+        staff_technique: updated,
+        match_events: updatedEvents,
+      } : prev);
+    }
   };
 
   const applySwap = (slotId: string, benchPlayerId: string) => {
@@ -835,6 +1087,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const requestSwapWithStarter = (slot: FormationSlot) => {
+    if (isMatchRecorded) return;
     if (!selectedBenchPlayerId) {
       if (!selectedStarterSlotId) {
         setSelectedStarterSlotId(slot.id);
@@ -861,6 +1114,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
   };
 
   const requestSwapWithBenchPlayer = (benchPlayerId: string) => {
+    if (isMatchRecorded) return;
     if (!selectedStarterSlotId) {
       setSelectedBenchPlayerId((previous) =>
         previous === benchPlayerId ? null : benchPlayerId,
@@ -897,6 +1151,12 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
         pixelRatio: 2,
         backgroundColor: "#0b1329",
         cacheBust: true,
+        filter: (node: any) => {
+          if (node instanceof HTMLElement && node.getAttribute("data-export-ignore") === "true") {
+            return false;
+          }
+          return true;
+        },
       });
       const link = document.createElement("a");
       const safeName = (effectif?.nom || "compo_match").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -920,6 +1180,12 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
         pixelRatio: 2,
         backgroundColor: "#0b1329",
         cacheBust: true,
+        filter: (node: any) => {
+          if (node instanceof HTMLElement && node.getAttribute("data-export-ignore") === "true") {
+            return false;
+          }
+          return true;
+        },
       });
       if (!blob) throw new Error("Impossible de générer le blob");
 
@@ -945,7 +1211,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
       `📐 *Formation :* ${selectedFormation.label} (${selectedFormation.style || ""})`,
       ...(effectif?.date_match ? [`📅 *Date :* ${new Date(effectif.date_match).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}`] : []),
       "",
-      "🟢 *XI DE DÉPART (TITULAIRES)*",
+      selectedFormation.size === 11 ? "🟢 *XI DE DÉPART (TITULAIRES)*" : `🟢 *TITULAIRES (${selectedFormation.size})*`,
     ];
 
     starters.forEach(({ slot, player }) => {
@@ -964,6 +1230,14 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
       });
     } else {
       lines.push("_Aucun remplaçant_");
+    }
+
+    if (staffMembers.length > 0) {
+      lines.push("");
+      lines.push("👔 *STAFF TECHNIQUE*");
+      staffMembers.forEach((s) => {
+        lines.push(`• ${s.role} : ${s.name}`);
+      });
     }
 
     lines.push("");
@@ -989,7 +1263,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                 Banc <span className="ml-1 rounded-full bg-brand-100 px-2 py-0.5 text-xs font-bold text-brand-700 dark:bg-brand-500/20 dark:text-brand-300">{benchPlayers.length}</span>
               </h3>
               <div className="flex items-center gap-3">
-                {Object.keys(assignments).length > 0 && (
+                {Object.keys(assignments).length > 0 && !isMatchRecorded && (
                   <button type="button" onClick={clearField} className="text-xs font-semibold text-error-500 hover:text-error-600 transition-colors">
                     Vider le terrain
                   </button>
@@ -1008,11 +1282,18 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
             <div className="min-h-[80px] max-h-[280px] overflow-y-auto space-y-1.5 rounded-xl border-2 border-dashed border-gray-200 dark:border-gray-700 p-2 hover:border-brand-300 transition-all"
               onDragOver={(e) => e.preventDefault()} onDrop={handleDropOnBench}
             >
-              {benchPlayers.length > 0 ? benchPlayers.map((player) => (
-                <div key={player.id} draggable
+              {benchPlayers.length > 0 ? benchPlayers.map((player) => {
+                const targetCat = (effectif?.categorie || (selectedCategory !== "all" ? selectedCategory : "")).trim().toLowerCase();
+                const playerCat = (player.categorie || "").trim().toLowerCase();
+                const isLoan = Boolean(targetCat && playerCat && targetCat !== playerCat);
+
+                return (
+                <div key={player.id} draggable={!isMatchRecorded}
                   onDragStart={(e) => handleDragStart(e, player.id)}
-                  onClick={() => requestSwapWithBenchPlayer(player.id)}
-                  className={`group flex items-center justify-between rounded-xl border p-2 pl-2.5 cursor-pointer transition-all ${
+                  onClick={() => !isMatchRecorded && requestSwapWithBenchPlayer(player.id)}
+                  className={`group flex items-center justify-between rounded-xl border p-2 pl-2.5 transition-all ${
+                    isMatchRecorded ? "cursor-default" : "cursor-pointer"
+                  } ${
                     selectedBenchPlayerId === player.id
                       ? "border-brand-400 bg-brand-50 shadow-sm ring-2 ring-brand-300 dark:border-brand-500 dark:bg-brand-500/15 dark:ring-brand-500/40"
                       : "border-gray-100 bg-white hover:border-brand-200 hover:bg-brand-50/30 dark:border-gray-800 dark:bg-gray-800/40"
@@ -1027,37 +1308,50 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                       {player.prenom?.charAt(0)}{player.nom?.charAt(0)}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-gray-800 dark:text-white/90">{getPlayerFullName(player)}</p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="truncate text-sm font-semibold text-gray-800 dark:text-white/90">{getPlayerFullName(player)}</p>
+                        {isLoan && (
+                          <span className="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                            En prêt
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mt-0.5">
                         <span>{player.poste || "—"}</span>
                         {player.categorie && (
-                          <span className="inline-block px-1.5 py-0.2 rounded bg-gray-200/80 dark:bg-gray-700 text-[10px] font-bold text-gray-700 dark:text-gray-300">
+                          <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                            isLoan
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60"
+                              : "bg-gray-200/80 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
+                          }`}>
                             {player.categorie}
                           </span>
                         )}
                       </p>
                     </div>
                   </div>
-                  <button type="button" onClick={(e) => { e.stopPropagation(); removeFromSquad(player.id); }} title="Retirer du banc"
-                    className="opacity-0 group-hover:opacity-100 ml-2 shrink-0 h-7 w-7 rounded-full bg-error-50 hover:bg-error-100 text-error-500 flex items-center justify-center transition-all"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M20 12H4"/></svg>
-                  </button>
+                  {!isMatchRecorded && (
+                    <button type="button" onClick={(e) => { e.stopPropagation(); handleRemovePlayerWithConfirm(player); }} title="Retirer du banc"
+                      className="opacity-0 group-hover:opacity-100 ml-2 shrink-0 h-7 w-7 rounded-full bg-error-50 hover:bg-error-100 text-error-500 flex items-center justify-center transition-all"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M20 12H4"/></svg>
+                    </button>
+                  )}
                 </div>
-              )) : (
+              );
+              }) : (
                 <p className="text-center text-sm text-gray-400 py-5">Banc vide — glissez un joueur ici</p>
               )}
             </div>
           </div>
 
-          {/* JOUEURS RESTANTS */}
+          {/* JOUEURS RESTANTS - Masqué si un effectif/match est ouvert */}
+          {!effectif && (
           <div className="rounded-2xl border border-gray-200 bg-gray-50/60 p-5 dark:border-gray-700 dark:bg-white/[0.02]">
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-base font-semibold text-gray-800 dark:text-white/90 flex items-center gap-1.5">
                 <span>Restants</span>
-                {effectif ? (
-                  <span className="text-xs font-medium text-brand-600 dark:text-brand-400">({effectif.categorie})</span>
-                ) : selectedCategory !== "all" ? (
+                {selectedCategory !== "all" ? (
                   <span className="text-xs font-medium text-brand-600 dark:text-brand-400">({selectedCategory})</span>
                 ) : null}
                 <span className="ml-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-bold text-gray-600 dark:bg-gray-700 dark:text-gray-300">{remainingPlayers.length}</span>
@@ -1110,6 +1404,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
               )}
             </div>
           </div>
+          )}
 
           {/* VOS EFFECTIFS */}
           <div className="rounded-2xl border border-gray-200 bg-gray-50/60 p-5 dark:border-gray-700 dark:bg-white/[0.02]">
@@ -1119,11 +1414,13 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
                 </svg>
                 <h3 className="text-base font-semibold text-gray-800 dark:text-white/90">
-                  Vos Effectifs
+                  Vos Effectifs {selectedCategory !== "all" && (
+                    <span className="text-xs font-normal text-brand-600 dark:text-brand-400">({selectedCategory})</span>
+                  )}
                 </h3>
               </div>
               <span className="rounded-full bg-brand-500 px-2 py-0.5 text-xs font-bold text-white shadow-sm">
-                {coachRosters.length}
+                {filteredCoachRosters.length}
               </span>
             </div>
             
@@ -1132,8 +1429,8 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                 <div className="flex items-center justify-center py-6">
                   <svg className="animate-spin h-5 w-5 text-brand-500" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
                 </div>
-              ) : coachRosters.length > 0 ? (
-                coachRosters.map((r) => {
+              ) : filteredCoachRosters.length > 0 ? (
+                filteredCoachRosters.map((r) => {
                   const isActive = effectif?.id === r.id;
                   return (
                     <button
@@ -1213,7 +1510,11 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                 })
               ) : (
                 <div className="text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl">
-                  <p className="text-xs text-gray-400">Aucun effectif créé</p>
+                  <p className="text-xs text-gray-400">
+                    {selectedCategory && selectedCategory !== "all"
+                      ? `Aucun effectif créé pour la catégorie ${selectedCategory}`
+                      : "Aucun effectif créé"}
+                  </p>
                 </div>
               )}
             </div>
@@ -1226,29 +1527,42 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
               <div className="flex flex-wrap items-center gap-4">
                 {/* Catégorie Selector */}
                 <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Catégorie
+                  <label className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
+                    <span>Catégorie</span>
+                    {effectif && (
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-white bg-amber-500 dark:bg-amber-600 px-2.5 py-0.5 rounded-full shadow-xs" title="La catégorie est verrouillée pour ce match">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                        Verrouillée (Match)
+                      </span>
+                    )}
                   </label>
                   <select
-                    value={selectedCategory}
+                    disabled={Boolean(effectif)}
+                    value={effectif?.categorie || selectedCategory}
                     onChange={(event) => {
+                      if (effectif) return;
                       const newCat = event.target.value;
                       setSelectedCategory(newCat);
-                      if (effectif) {
-                        setEffectif((prev) => (prev ? { ...prev, categorie: newCat } : null));
-                        setIsEffectifModified(true);
-                      }
                     }}
-                    className="h-11 min-w-[160px] rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                    title={effectif ? `Catégorie ${effectif.categorie} verrouillée pour ce match` : undefined}
+                    className="h-11 min-w-[160px] rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:disabled:bg-gray-800 dark:disabled:text-gray-400 dark:disabled:border-gray-700"
                   >
-                    {availableCategories.length > 1 && (
-                      <option value="all">Toutes mes catégories</option>
+                    {effectif ? (
+                      <option value={effectif.categorie}>{effectif.categorie}</option>
+                    ) : (
+                      <>
+                        {availableCategories.length > 1 && (
+                          <option value="all">Toutes mes catégories</option>
+                        )}
+                        {availableCategories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </>
                     )}
-                    {availableCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
                   </select>
                 </div>
 
@@ -1258,12 +1572,15 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                     Formation active
                   </label>
                   <select
+                    disabled={isMatchRecorded}
                     value={formationId}
                     onChange={(event) => {
+                      if (isMatchRecorded) return;
                       setFormationId(event.target.value);
                       if (effectif) setIsEffectifModified(true);
                     }}
-                    className="h-11 min-w-[200px] rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                    title={isMatchRecorded ? "Match déjà enregistré : la formation ne peut plus être modifiée" : undefined}
+                    className="h-11 min-w-[200px] rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:disabled:bg-gray-800 dark:disabled:text-gray-400 dark:disabled:border-gray-700"
                   >
                     {availableFormations.map((formation) => (
                       <option key={formation.id} value={formation.id}>
@@ -1308,17 +1625,49 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                   Quitter
                 </button>
                 {effectif && (
-                  <button
-                    type="button"
-                    onClick={saveEffectifMatch}
-                    disabled={isSavingEffectif}
-                    className="inline-flex items-center gap-2 rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50 shadow-sm transition-all"
-                  >
-                    {isSavingEffectif ? "Sauvegarde..." : "Sauvegarder"}
-                  </button>
+                  isMatchRecorded ? (
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 shadow-xs" title="Ce match a été enregistré. La composition ne peut plus être modifiée.">
+                      <svg className="w-4 h-4 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                      </svg>
+                      <span>Match enregistré (Verrouillé)</span>
+                    </div>
+                  ) : isDirty ? (
+                    <button
+                      type="button"
+                      onClick={saveEffectifMatch}
+                      disabled={isSavingEffectif}
+                      className="inline-flex items-center gap-2 rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50 shadow-sm transition-all"
+                    >
+                      {isSavingEffectif ? "Sauvegarde..." : "Sauvegarder"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-100 dark:border-gray-700 dark:bg-gray-800 px-4 py-2.5 text-sm font-semibold text-gray-400 dark:text-gray-500 cursor-not-allowed shadow-xs"
+                      title="Toutes les modifications sont enregistrées"
+                    >
+                      <svg className="w-4 h-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                      </svg>
+                      <span>Enregistré</span>
+                    </button>
+                  )
                 )}
               </div>
             </div>
+
+            {isMatchRecorded && (
+              <div className="mt-4 flex items-center gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white font-bold text-[11px]">
+                  ✓
+                </span>
+                <span>
+                  <strong>Match terminé et enregistré</strong> : La composition tactique est définitivement verrouillée en consultation. En cas d&apos;erreur, supprimez le match depuis la liste des effectifs et recommencez.
+                </span>
+              </div>
+            )}
 
             <p className="mt-4 text-sm text-gray-500 dark:text-gray-400">
               {selectedFormation.label} - {selectedFormation.style}
@@ -1350,6 +1699,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                     className={`absolute -translate-x-1/2 -translate-y-1/2 ${isDraggingThis ? "z-50 drop-shadow-2xl" : "z-10"}`}
                     style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
                     onPointerDown={(e) => {
+                      if (isMatchRecorded) return;
                       // Only allow left click / touch
                       if (e.button !== 0 && e.pointerType === 'mouse') return;
                       e.stopPropagation();
@@ -1424,18 +1774,31 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
 
               {/* BOUTON DE PARTAGE EN DESSOUS DU TERRAIN */}
               <div className="mt-4 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setIsExportModalOpen(true)}
-                  className="inline-flex w-full sm:w-auto items-center justify-center gap-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-7 py-3 text-sm font-bold shadow-lg shadow-emerald-600/30 active:scale-[0.98] transition-all"
-                  title="Partager la feuille de match et la composition"
-                >
-                  {/* Icône flèche de partage (Share icon) */}
-                  <svg className="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                  </svg>
-                  <span>Partager</span>
-                </button>
+                {effectif && isDirty ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex w-full sm:w-auto items-center justify-center gap-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 px-7 py-3 text-sm font-bold cursor-not-allowed transition-all"
+                    title="Veuillez sauvegarder la formation pour pouvoir la partager"
+                  >
+                    <svg className="h-5 w-5 text-gray-400 dark:text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+                    </svg>
+                    <span>Partager (Sauvegarde requise)</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsExportModalOpen(true)}
+                    className="inline-flex w-full sm:w-auto items-center justify-center gap-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-7 py-3 text-sm font-bold shadow-lg shadow-emerald-600/30 active:scale-[0.98] transition-all cursor-pointer"
+                    title="Partager la feuille de match et la composition"
+                  >
+                    <svg className="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+                    </svg>
+                    <span>Partager</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1684,8 +2047,9 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                 </div>
               </div>
 
-              {/* SECTION REMPLAÇANTS (SUBSTITUTES) STYLE VIP BENCH */}
-              <div className="pt-3.5 border-t border-white/10 relative z-10 bg-slate-950/40 -mx-6 -mb-6 sm:-mx-8 sm:-mb-8 p-4 sm:p-5 rounded-b-2xl backdrop-blur-md">
+              {/* SECTION REMPLAÇANTS & STAFF TECHNIQUE (STYLE VIP BENCH) */}
+              <div className="pt-3.5 border-t border-white/10 relative z-10 bg-slate-950/40 -mx-6 -mb-6 sm:-mx-8 sm:-mb-8 p-4 sm:p-5 rounded-b-2xl backdrop-blur-md space-y-3">
+                {/* 1. Banc des Remplaçants */}
                 <div className="flex items-start gap-4">
                   <div className="shrink-0 pt-0.5">
                     <span className="px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/30 text-[9px] font-black uppercase tracking-widest text-amber-300 block font-serif">
@@ -1729,6 +2093,121 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                     )}
                   </div>
                 </div>
+
+                {/* 2. Staff Technique */}
+                <div className="pt-2.5 border-t border-white/10 flex items-start gap-4">
+                  <div className="shrink-0 pt-0.5">
+                    <span className="px-2 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-[9px] font-black uppercase tracking-widest text-blue-300 block font-serif">
+                      STAFF ({staffMembers.length})
+                    </span>
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {staffMembers.map((member) => (
+                        <span
+                          key={member.id}
+                          className="inline-flex items-center gap-1.5 text-xs text-slate-200 bg-white/[0.05] px-2.5 py-1 rounded-lg border border-white/10"
+                        >
+                          <span className="text-[10px] font-bold text-blue-300 uppercase tracking-wider">
+                            {member.role} :
+                          </span>
+                          <span className="font-semibold text-slate-100">
+                            {member.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveStaff(member.id)}
+                            className="text-slate-400 hover:text-red-400 ml-0.5 transition-colors p-0.5 cursor-pointer"
+                            title="Retirer ce membre du staff"
+                            data-export-ignore="true"
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+
+                      {staffMembers.length === 0 && !isAddingStaff && (
+                        <p className="text-xs text-slate-400 italic py-0.5">Aucun membre du staff technique défini</p>
+                      )}
+
+                      {!isAddingStaff && (
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingStaff(true)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-300 hover:text-blue-200 bg-blue-500/20 hover:bg-blue-500/30 px-2.5 py-1 rounded-lg border border-blue-400/30 transition shadow-xs cursor-pointer"
+                          data-export-ignore="true"
+                        >
+                          <span className="text-xs font-bold">+</span>
+                          <span>Ajouter staff</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Formulaire d'ajout rapide de membre du staff */}
+                    {isAddingStaff && (
+                      <div className="mt-2.5 p-3 rounded-xl bg-slate-900/95 border border-blue-500/40 flex flex-wrap items-center gap-2.5 shadow-md" data-export-ignore="true">
+                        <select
+                          value={newStaffRole}
+                          onChange={(e) => setNewStaffRole(e.target.value)}
+                          className="h-8 rounded-lg bg-slate-950 border border-slate-700 text-xs font-medium text-slate-200 px-2 focus:border-blue-400 focus:outline-none"
+                        >
+                          <option value="Entraîneur">Entraîneur</option>
+                          <option value="Entraîneur Adjoint">Entraîneur Adjoint</option>
+                          <option value="Préparateur Physique">Préparateur Physique</option>
+                          <option value="Médecin / Soigneur">Médecin / Soigneur</option>
+                          <option value="Dirigeant / Délégué">Dirigeant / Délégué</option>
+                          <option value="Autre">Autre rôle...</option>
+                        </select>
+
+                        {newStaffRole === "Autre" && (
+                          <input
+                            type="text"
+                            placeholder="Rôle personnalisé..."
+                            value={customStaffRole}
+                            onChange={(e) => setCustomStaffRole(e.target.value)}
+                            className="h-8 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 focus:border-blue-400 focus:outline-none"
+                          />
+                        )}
+
+                        <input
+                          type="text"
+                          placeholder="Nom et prénom..."
+                          value={newStaffName}
+                          onChange={(e) => setNewStaffName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddStaff();
+                            }
+                          }}
+                          className="h-8 flex-1 min-w-[150px] rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 focus:border-blue-400 focus:outline-none placeholder:text-slate-500"
+                        />
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleAddStaff}
+                            disabled={!newStaffName.trim()}
+                            className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer shadow-xs"
+                          >
+                            Ajouter
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsAddingStaff(false);
+                              setNewStaffName("");
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1744,7 +2223,7 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                   `📐 *Formation :* ${selectedFormation.label} (${selectedFormation.style || ""})`,
                   ...(effectif?.date_match ? [`📅 *Date :* ${new Date(effectif.date_match).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}`] : []),
                   "",
-                  "🟢 *XI DE DÉPART (TITULAIRES)*",
+                  selectedFormation.size === 11 ? "🟢 *XI DE DÉPART (TITULAIRES)*" : `🟢 *TITULAIRES (${selectedFormation.size})*`,
                 ];
 
                 starters.forEach(({ player }, index) => {
@@ -1765,6 +2244,14 @@ export default function CoachTacticsPage({ planId, effectifId }: { planId?: stri
                   });
                 } else {
                   lines.push("_Aucun remplaçant_");
+                }
+
+                if (staffMembers.length > 0) {
+                  lines.push("");
+                  lines.push("👔 *STAFF TECHNIQUE*");
+                  staffMembers.forEach((s) => {
+                    lines.push(`• ${s.role} : ${s.name}`);
+                  });
                 }
 
                 lines.push("");

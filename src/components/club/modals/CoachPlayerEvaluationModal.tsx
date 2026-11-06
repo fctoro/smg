@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Modal } from "@/components/ui/modal";
 import { Player } from "@/types/club";
 import { getPlayerFullName } from "@/lib/club/metrics";
 import { supabase } from "@/lib/supabaseClient";
 import { getCurrentSeason } from "@/lib/club/season";
 import { useUserRole } from "@/context/UserRoleContext";
+import { useConfirm } from "@/hooks/useConfirm";
+import { useClubData } from "@/context/ClubDataContext";
 import {
   FullEvaluationData,
   EvaluationFormType,
@@ -20,6 +22,7 @@ import {
   determineEvaluationType,
 } from "@/types/evaluation";
 import { OfficialEvaluationSheet } from "@/components/club/evaluations/OfficialEvaluationSheet";
+import { FOOTBALL_POSITIONS, ALL_POSTE_VALUES } from "@/config/dashboard.config";
 
 interface CoachPlayerEvaluationModalProps {
   isOpen: boolean;
@@ -99,34 +102,337 @@ const DEFAULT_ADVANCED_TESTS: AdvancedTests = {
   vitesse40M: "",
 };
 
+function normalizeToStandardPoste(val?: string) {
+  const trimmed = (val || "").trim();
+  if (!trimmed) return "Milieu";
+  const matched = ALL_POSTE_VALUES.find(
+    (v) => v.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "") === trimmed.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  );
+  return matched || trimmed;
+}
+
+const ALL_SYSTEM_CATEGORIES = [
+  "ti toro",
+  "U8",
+  "U10",
+  "U11",
+  "U12",
+  "U13",
+  "U14",
+  "U15",
+  "U16",
+  "U17",
+  "U18",
+  "U19",
+  "U20",
+  "fc toro",
+  "Senior",
+];
+
+
+
 export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProps> = ({
   isOpen,
   onClose,
   player,
   onSuccess,
 }) => {
-  const { userEmail } = useUserRole();
+  const { userEmail, isAdmin } = useUserRole();
+  const { confirm, ConfirmComponent } = useConfirm();
 
   // Mode: "history" (list) | "create" (form) | "view" (full printable sheet)
   const [viewMode, setViewMode] = useState<"history" | "create" | "view">("history");
   const [evaluations, setEvaluations] = useState<PlayerEvaluationRecord[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [selectedSheetData, setSelectedSheetData] = useState<FullEvaluationData | null>(null);
+  const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
+
+  const handleDeleteEvaluation = (evaluationId: string) => {
+    if (!isAdmin) return;
+
+    confirm({
+      title: "Supprimer la fiche d'évaluation",
+      message: "Voulez-vous vraiment supprimer définitivement cette fiche d'évaluation ? Cette action est irréversible.",
+      isDestructive: true,
+      confirmText: "Supprimer",
+      cancelText: "Annuler",
+      onConfirm: async () => {
+        try {
+          const { error } = await supabase
+            .from("player_evaluations")
+            .delete()
+            .eq("id", evaluationId);
+
+          if (error) {
+            console.error("Erreur suppression évaluation:", error);
+            alert("Erreur lors de la suppression de la fiche d'évaluation.");
+            return;
+          }
+
+          setEvaluations((prev) => {
+            const updated = prev.filter((item) => item.id !== evaluationId);
+            if (updated.length === 0) {
+              setViewMode("create");
+            } else if (viewMode === "view" && selectedSheetId === evaluationId) {
+              setViewMode("history");
+            }
+            return updated;
+          });
+
+          if (selectedSheetId === evaluationId) {
+            setSelectedSheetData(null);
+            setSelectedSheetId(null);
+          }
+
+          if (onSuccess) {
+            onSuccess();
+          }
+        } catch (err) {
+          console.error("Erreur suppression évaluation:", err);
+        }
+      },
+    });
+  };
+
+  const { players: allPlayers } = useClubData();
 
   // Form states (Pre-filled from player, editable, isolated)
   const [headerPlayerName, setHeaderPlayerName] = useState("");
   const [headerCategory, setHeaderCategory] = useState("U8");
   const [headerPoste, setHeaderPoste] = useState("Milieu");
   const [headerDate, setHeaderDate] = useState("");
+  const [presencesCount, setPresencesCount] = useState("0");
+  const [presencesTotal, setPresencesTotal] = useState("0");
+  const [matchsCount, setMatchsCount] = useState("0");
+  const [matchsTotal, setMatchsTotal] = useState("0");
+  const [loadingStats, setLoadingStats] = useState(false);
+
+  const availableFormCategories = useMemo(() => {
+    const fromPlayers = (allPlayers || []).map((p) => p.categorie).filter(Boolean);
+    const set = new Set([...ALL_SYSTEM_CATEGORIES, ...fromPlayers]);
+    if (headerCategory && !set.has(headerCategory)) set.add(headerCategory);
+    return Array.from(set);
+  }, [allPlayers, headerCategory]);
+
 
   // Ratings per form type
   const [ratingsU8, setRatingsU8] = useState<U8EvaluationRatings>(DEFAULT_U8_RATINGS);
   const [ratingsField, setRatingsField] = useState<FieldU10U18Ratings>(DEFAULT_FIELD_RATINGS);
   const [ratingsGK, setRatingsGK] = useState<GoalkeeperRatings>(DEFAULT_GK_RATINGS);
 
+  // Category player IDs for calculating totals
+  const categoryPlayerIds = useMemo(() => {
+    if (!player?.categorie) return player ? [player.id] : [];
+    const pCat = player.categorie.trim().toLowerCase();
+    const ids = (allPlayers || [])
+      .filter((p) => (p.categorie || "").trim().toLowerCase() === pCat)
+      .flatMap((p) => [p.id, ...(p.playerIds || []).map(String)]);
+    return Array.from(new Set(ids));
+  }, [player, allPlayers]);
+
+  const fetchPlayerSportsStats = useCallback(async (targetPlayer: Player) => {
+    setLoadingStats(true);
+    try {
+      const targetIds = [targetPlayer.id, ...(targetPlayer.playerIds || []).map(String)];
+
+      // 1. Fetch individual attendances
+      const { data: playerAtts, error: pError } = await supabase
+        .from("player_attendance")
+        .select("event_type, status, date, saison")
+        .in("player_id", targetIds);
+
+      if (pError) console.error("Error fetching player attendance:", pError);
+
+      // 2. Fetch team attendances for this category
+      const catIds = categoryPlayerIds.length > 0 ? categoryPlayerIds : targetIds;
+      const { data: teamAtts, error: tError } = await supabase
+        .from("player_attendance")
+        .select("event_type, date, saison")
+        .in("player_id", catIds);
+
+      if (tError) console.error("Error fetching team attendance:", tError);
+
+      type AttRecord = { event_type?: string; status?: string; date?: string; saison?: string };
+      const pList: AttRecord[] = (playerAtts as any) || [];
+      const tList: AttRecord[] = (teamAtts as any) || [];
+
+      // 1. Presences (Entraînements) - exact duplicate of PlayerSportsTracking logic
+      const trainingAtts = pList.filter((a) => a.event_type === "Entraînement");
+      let present = 0;
+      const trainingDates = new Set<string>();
+      trainingAtts.forEach((a) => {
+        if (a.date) trainingDates.add(a.date);
+        if (a.status === "Présent") present++;
+      });
+      setPresencesCount(present.toString());
+      setPresencesTotal(trainingDates.size.toString());
+
+      // 2. Fetch matches registered in tblEffectifs for this category
+      const targetCat = (targetPlayer.categorie || "").trim().toLowerCase();
+      const { data: effectifsData, error: effError } = await supabase
+        .from("tblEffectifs")
+        .select("id, date_match, categorie, periode");
+
+      if (effError) console.error("Error fetching effectifs for category:", effError);
+
+      const catEffectifs = (effectifsData || []).filter((eff: any) =>
+        (eff.categorie || "").trim().toLowerCase() === targetCat
+      );
+
+      // Matches registered for this category in tblEffectifs
+      const categoryMatchDates = new Set<string>();
+      catEffectifs.forEach((eff: any) => {
+        if (eff.date_match) categoryMatchDates.add(eff.date_match);
+      });
+
+      // Include legacy team attendances if any
+      const teamMatches = tList.filter((a) => a.event_type === "Match");
+      teamMatches.forEach((a) => {
+        if (a.date) categoryMatchDates.add(a.date);
+      });
+
+      // Matches where the player actually played (validated via match report)
+      const playerMatches = pList.filter(
+        (a) => a.event_type === "Match" && (a.status === "Présent" || a.status === "present")
+      );
+      const careerPlayerDates = new Set(playerMatches.map((a) => a.date).filter(Boolean));
+
+      const playedCount = careerPlayerDates.size;
+      const totalMatches = Math.max(playedCount, categoryMatchDates.size);
+
+      setMatchsCount(playedCount.toString());
+      setMatchsTotal(totalMatches.toString());
+    } catch (err) {
+      console.error("Erreur calcul stats joueur pour évaluation:", err);
+    } finally {
+      setLoadingStats(false);
+    }
+  }, [categoryPlayerIds]);
+
   // Tests per form type
   const [testsU8, setTestsU8] = useState<U8EvaluationTests>(DEFAULT_U8_TESTS);
   const [testsAdvanced, setTestsAdvanced] = useState<AdvancedTests>(DEFAULT_ADVANCED_TESTS);
+  const [vivaciteMin, setVivaciteMin] = useState("");
+  const [vivaciteSec, setVivaciteSec] = useState("");
+
+  type DistanceKey = "10M" | "20M" | "30M" | "40M";
+  const [vitesseMin, setVitesseMin] = useState<Record<DistanceKey, string>>({
+    "10M": "",
+    "20M": "",
+    "30M": "",
+    "40M": "",
+  });
+  const [vitesseSec, setVitesseSec] = useState<Record<DistanceKey, string>>({
+    "10M": "",
+    "20M": "",
+    "30M": "",
+    "40M": "",
+  });
+
+  const syncVivaciteToAdvanced = (minStr: string, secStr: string) => {
+    const cleanMin = (minStr || "").trim();
+    const cleanSec = (secStr || "").replace(",", ".").trim();
+    const m = parseInt(cleanMin, 10) || 0;
+
+    let finalVal = "";
+    if (m > 0) {
+      finalVal = `${m} min ${cleanSec || "0"} s`;
+    } else if (cleanSec) {
+      finalVal = `${cleanSec} s`;
+    }
+
+    setTestsAdvanced((p) => ({ ...p, vivacite: finalVal }));
+  };
+
+  const handleVivaciteMinChange = (val: string) => {
+    const cleaned = val.replace(/\D/g, "");
+    setVivaciteMin(cleaned);
+    syncVivaciteToAdvanced(cleaned, vivaciteSec);
+  };
+
+  const handleVivaciteSecChange = (val: string) => {
+    const cleaned = val.replace(/[^0-9.,]/g, "");
+    setVivaciteSec(cleaned);
+    syncVivaciteToAdvanced(vivaciteMin, cleaned);
+  };
+
+  const handleVivaciteBalance = () => {
+    const cleanSec = (vivaciteSec || "").replace(",", ".").trim();
+    const cleanMin = (vivaciteMin || "").trim();
+
+    if (!cleanSec) return;
+
+    const numSec = parseFloat(cleanSec);
+    if (!isNaN(numSec) && numSec >= 60) {
+      const extraMin = Math.floor(numSec / 60);
+      const remainingSec = +(numSec % 60).toFixed(2);
+      const currentMin = parseInt(cleanMin || "0", 10) || 0;
+      const totalMin = currentMin + extraMin;
+      const finalSecStr = remainingSec === 0 ? "0" : remainingSec.toString();
+
+      setVivaciteMin(totalMin.toString());
+      setVivaciteSec(finalSecStr);
+      syncVivaciteToAdvanced(totalMin.toString(), finalSecStr);
+    } else {
+      syncVivaciteToAdvanced(cleanMin, cleanSec);
+    }
+  };
+
+  const syncVitesseToAdvanced = (dist: DistanceKey, minStr: string, secStr: string) => {
+    const cleanMin = (minStr || "").trim();
+    const cleanSec = (secStr || "").replace(",", ".").trim();
+    const m = parseInt(cleanMin, 10) || 0;
+
+    let finalVal = "";
+    if (m > 0) {
+      finalVal = `${m} min ${cleanSec || "0"} s`;
+    } else if (cleanSec) {
+      finalVal = `${cleanSec} s`;
+    }
+
+    const fieldMap: Record<DistanceKey, 'vitesse10M' | 'vitesse20M' | 'vitesse30M' | 'vitesse40M'> = {
+      "10M": "vitesse10M",
+      "20M": "vitesse20M",
+      "30M": "vitesse30M",
+      "40M": "vitesse40M",
+    };
+
+    setTestsAdvanced((p) => ({ ...p, [fieldMap[dist]]: finalVal }));
+  };
+
+  const handleVitesseMinChange = (dist: DistanceKey, val: string) => {
+    const cleaned = val.replace(/\D/g, "");
+    setVitesseMin((prev) => ({ ...prev, [dist]: cleaned }));
+    syncVitesseToAdvanced(dist, cleaned, vitesseSec[dist]);
+  };
+
+  const handleVitesseSecChange = (dist: DistanceKey, val: string) => {
+    const cleaned = val.replace(/[^0-9.,]/g, "");
+    setVitesseSec((prev) => ({ ...prev, [dist]: cleaned }));
+    syncVitesseToAdvanced(dist, vitesseMin[dist], cleaned);
+  };
+
+  const handleVitesseBalance = (dist: DistanceKey) => {
+    const cleanSec = (vitesseSec[dist] || "").replace(",", ".").trim();
+    const cleanMin = (vitesseMin[dist] || "").trim();
+
+    if (!cleanSec) return;
+
+    const numSec = parseFloat(cleanSec);
+    if (!isNaN(numSec) && numSec >= 60) {
+      const extraMin = Math.floor(numSec / 60);
+      const remainingSec = +(numSec % 60).toFixed(2);
+      const currentMin = parseInt(cleanMin || "0", 10) || 0;
+      const totalMin = currentMin + extraMin;
+      const finalSecStr = remainingSec === 0 ? "0" : remainingSec.toString();
+
+      setVitesseMin((prev) => ({ ...prev, [dist]: totalMin.toString() }));
+      setVitesseSec((prev) => ({ ...prev, [dist]: finalSecStr }));
+      syncVitesseToAdvanced(dist, totalMin.toString(), finalSecStr);
+    } else {
+      syncVitesseToAdvanced(dist, cleanMin, cleanSec);
+    }
+  };
 
   const [observations, setObservations] = useState("");
   const [coachName, setCoachName] = useState("");
@@ -139,6 +445,11 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
   const activeFormType: EvaluationFormType = useMemo(() => {
     return determineEvaluationType(headerCategory, headerPoste);
   }, [headerCategory, headerPoste]);
+
+  const isU10 = useMemo(() => {
+    const cat = (headerCategory || player?.categorie || "").trim().toLowerCase();
+    return cat.includes("u10") || cat.includes("u-10");
+  }, [headerCategory, player?.categorie]);
 
   // Load evaluations history
   const fetchEvaluations = async () => {
@@ -184,7 +495,7 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
       const today = new Date().toISOString().split("T")[0];
       setHeaderPlayerName(getPlayerFullName(player));
       setHeaderCategory(player.categorie || "U10");
-      setHeaderPoste(player.poste || "Milieu");
+      setHeaderPoste(normalizeToStandardPoste(player.poste));
       setHeaderDate(today);
 
       const defaultCoach = userEmail
@@ -197,25 +508,39 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
       setRatingsGK(DEFAULT_GK_RATINGS);
       setTestsU8(DEFAULT_U8_TESTS);
       setTestsAdvanced(DEFAULT_ADVANCED_TESTS);
+      setVivaciteMin("");
+      setVivaciteSec("");
+      setVitesseMin({ "10M": "", "20M": "", "30M": "", "40M": "" });
+      setVitesseSec({ "10M": "", "20M": "", "30M": "", "40M": "" });
       setObservations("");
 
       fetchEvaluations();
+      fetchPlayerSportsStats(player);
     }
-  }, [isOpen, player]);
+  }, [isOpen, player, fetchPlayerSportsStats]);
 
   const handleStartNewForm = () => {
     const today = new Date().toISOString().split("T")[0];
     if (player) {
       setHeaderPlayerName(getPlayerFullName(player));
       setHeaderCategory(player.categorie || "U10");
-      setHeaderPoste(player.poste || "Milieu");
+      setHeaderPoste(normalizeToStandardPoste(player.poste));
       setHeaderDate(today);
+      fetchPlayerSportsStats(player);
     }
     setRatingsU8(DEFAULT_U8_RATINGS);
     setRatingsField(DEFAULT_FIELD_RATINGS);
     setRatingsGK(DEFAULT_GK_RATINGS);
     setTestsU8(DEFAULT_U8_TESTS);
     setTestsAdvanced(DEFAULT_ADVANCED_TESTS);
+    setVivaciteMin("");
+    setVivaciteSec("");
+    setVitesseMin({ "10M": "", "20M": "", "30M": "", "40M": "" });
+    setVitesseSec({ "10M": "", "20M": "", "30M": "", "40M": "" });
+    setPresencesCount("0");
+    setPresencesTotal("0");
+    setMatchsCount("0");
+    setMatchsTotal("0");
     setObservations("");
     setViewMode("create");
   };
@@ -239,12 +564,18 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
           categorie: headerCategory,
           poste: headerPoste,
           evaluationDate: headerDate,
+          presences: `${presencesCount || "0"}/${presencesTotal || "0"}`,
+          matchsJoues: `${matchsCount || "0"}/${matchsTotal || "0"}`,
         },
+        presences: `${presencesCount || "0"}/${presencesTotal || "0"}`,
+        matchsJoues: `${matchsCount || "0"}/${matchsTotal || "0"}`,
         ratingsU8: activeFormType === "U8" ? ratingsU8 : undefined,
         ratingsField: activeFormType === "FIELD_U10_U18" ? ratingsField : undefined,
         ratingsGK: activeFormType === "GOALKEEPER" ? ratingsGK : undefined,
         testsU8: activeFormType === "U8" ? testsU8 : undefined,
-        testsAdvanced: activeFormType !== "U8" ? testsAdvanced : undefined,
+        testsAdvanced: activeFormType !== "U8"
+          ? (isU10 ? { ...testsAdvanced, vitesse30M: "", vitesse40M: "" } : testsAdvanced)
+          : undefined,
         observations,
         signatures: {
           coachName: coachName || "Coach",
@@ -429,6 +760,7 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                               type="button"
                               onClick={() => {
                                 setSelectedSheetData(parsed);
+                                setSelectedSheetId(ev.id);
                                 setViewMode("view");
                               }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0a2347] hover:bg-[#0d2d62] text-white rounded-lg text-xs font-bold transition-colors shadow-xs"
@@ -438,6 +770,18 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                               </svg>
                               Ouvrir
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEvaluation(ev.id)}
+                              title="Supprimer la fiche d'évaluation"
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg text-red-600 hover:text-white hover:bg-red-600 bg-red-50 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-600 dark:hover:text-white transition-colors shadow-xs"
+                            >
+                              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                              </svg>
                             </button>
                           )}
                         </div>
@@ -475,41 +819,37 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                   <select
                     value={headerCategory}
                     onChange={(e) => setHeaderCategory(e.target.value)}
-                    className="w-full text-xs font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-gray-900 dark:text-white outline-none focus:border-brand-500"
+                    className="w-full text-xs font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-gray-900 dark:text-white outline-none focus:border-brand-500 cursor-pointer"
                   >
-                    <option value="U8">U8</option>
-                    <option value="U10">U10</option>
-                    <option value="U11">U11</option>
-                    <option value="U12">U12</option>
-                    <option value="U13">U13</option>
-                    <option value="U14">U14</option>
-                    <option value="U15">U15</option>
-                    <option value="U16">U16</option>
-                    <option value="U17">U17</option>
-                    <option value="U18">U18</option>
+                    {availableFormCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">
                     Poste
                   </label>
-                  <input
-                    type="text"
-                    required
-                    list="postes-suggestions"
+                  <select
                     value={headerPoste}
                     onChange={(e) => setHeaderPoste(e.target.value)}
-                    placeholder="Ex: Gardien de but, Attaquant..."
-                    className="w-full text-xs font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                  />
-                  <datalist id="postes-suggestions">
-                    <option value="Gardien de but" />
-                    <option value="Attaquant" />
-                    <option value="Milieu de terrain" />
-                    <option value="Défenseur central" />
-                    <option value="Latéral" />
-                    <option value="Ailier" />
-                  </datalist>
+                    className="w-full text-xs font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-gray-900 dark:text-white outline-none focus:border-brand-500 cursor-pointer"
+                  >
+                    {headerPoste && !ALL_POSTE_VALUES.includes(headerPoste) && (
+                      <option value={headerPoste}>{headerPoste}</option>
+                    )}
+                    {FOOTBALL_POSITIONS.map((group) => (
+                      <optgroup key={group.group} label={group.group}>
+                        {group.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">
@@ -525,14 +865,90 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                 </div>
               </div>
 
-              {/* Dynamic Form Active Indicator */}
-              <div className="flex items-center gap-1.5 pt-1 text-xs">
-                <span className="text-gray-500">Formulaire actif :</span>
-                <span className="font-semibold text-gray-900 dark:text-white">
-                  {activeFormType === "GOALKEEPER" && "Gardien de But"}
-                  {activeFormType === "FIELD_U10_U18" && "Joueur de Champ (U10 à U18)"}
-                  {activeFormType === "U8" && "Catégorie U8"}
-                </span>
+              {/* Ligne 2 : Présences & Matchs Joués au format compact [ X ] / [ Total ] */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-1">
+                {/* PRÉSENCES (Aligné sous Nom & Prénom) */}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">
+                    Présences
+                  </label>
+                  <div className="flex items-center gap-1.5 max-w-[170px]">
+                    {/* Nombre joueur */}
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={presencesCount}
+                        onChange={(e) => setPresencesCount(e.target.value.replace(/\D/g, ""))}
+                        className="w-full text-center text-xs font-mono font-bold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 py-1.5 pl-6 pr-1 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                      />
+                      <div className="absolute left-2 top-1/2 -translate-y-1/2 text-emerald-600 pointer-events-none">
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    {/* Barre fixe ineffaçable */}
+                    <span className="text-gray-400 font-extrabold text-sm select-none">/</span>
+
+                    {/* Total automatique */}
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={presencesTotal}
+                        onChange={(e) => setPresencesTotal(e.target.value.replace(/\D/g, ""))}
+                        className="w-full text-center text-xs font-mono font-bold rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50 py-1.5 px-1 text-gray-700 dark:text-gray-300 outline-none focus:border-brand-500 shadow-xs"
+                        title="Total des entraînements (renseigné automatiquement par le système)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* MATCHS JOUÉS (Aligné sous Catégorie) */}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">
+                    Matchs Joués
+                  </label>
+                  <div className="flex items-center gap-1.5 max-w-[170px]">
+                    {/* Nombre joueur */}
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={matchsCount}
+                        onChange={(e) => setMatchsCount(e.target.value.replace(/\D/g, ""))}
+                        className="w-full text-center text-xs font-mono font-bold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 py-1.5 pl-6 pr-1 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                      />
+                      <div className="absolute left-2 top-1/2 -translate-y-1/2 text-blue-600 pointer-events-none">
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    {/* Barre fixe ineffaçable */}
+                    <span className="text-gray-400 font-extrabold text-sm select-none">/</span>
+
+                    {/* Total automatique */}
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={matchsTotal}
+                        onChange={(e) => setMatchsTotal(e.target.value.replace(/\D/g, ""))}
+                        className="w-full text-center text-xs font-mono font-bold rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50 py-1.5 px-1 text-gray-700 dark:text-gray-300 outline-none focus:border-brand-500 shadow-xs"
+                        title="Total des matchs de l'équipe (renseigné automatiquement par le système)"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -805,74 +1221,105 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                 </div>
 
                 {/* 2. Vivacité & Vitesse */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                  {/* Test de vivacité */}
-                  <div>
-                    <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1 h-4">
-                      Test de vivacité
-                    </span>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-gray-500 mb-1 h-4">
-                        Chrono (sec)
-                      </label>
-                      <input
-                        type="text"
-                        value={testsAdvanced.vivacite}
-                        onChange={(e) => setTestsAdvanced(p => ({ ...p, vivacite: e.target.value }))}
-                        className="w-full text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                      />
-                    </div>
-                  </div>
+                <div className="space-y-4 pt-1">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                    {/* Test de vivacité format [ 0 min ] : [ 00.00 s ] */}
+                    <div className="md:col-span-12 lg:col-span-3">
+                      <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1.5 h-4">
+                        Test de vivacité
+                      </span>
+                      <div>
+                        <div className="flex items-center justify-between mb-1 h-4 max-w-[190px]">
+                          <label className="block text-[11px] font-semibold text-gray-500">
+                            Chrono
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-1.5 max-w-[190px]">
+                          {/* Case Minutes */}
+                          <div className="relative w-20">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={vivaciteMin}
+                              onChange={(e) => handleVivaciteMinChange(e.target.value)}
+                              onBlur={handleVivaciteBalance}
+                              className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 pl-1 pr-6 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                            />
+                            <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-gray-400 pointer-events-none">
+                              min
+                            </span>
+                          </div>
 
-                  {/* Test de vitesse */}
-                  <div>
-                    <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1 h-4">
-                      Test de vitesse (secondes)
-                    </span>
-                    <div className="grid grid-cols-4 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-center text-gray-500 mb-1 h-4">
-                          10M
-                        </label>
-                        <input
-                          type="text"
-                          value={testsAdvanced.vitesse10M}
-                          onChange={(e) => setTestsAdvanced(p => ({ ...p, vitesse10M: e.target.value }))}
-                          className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                        />
+                          <span className="text-gray-400 font-bold text-xs">:</span>
+
+                          {/* Case Secondes */}
+                          <div className="relative w-24">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="00.00"
+                              value={vivaciteSec}
+                              onChange={(e) => handleVivaciteSecChange(e.target.value)}
+                              onBlur={handleVivaciteBalance}
+                              className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 pl-1 pr-5 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                            />
+                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-gray-400 pointer-events-none">
+                              s
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-center text-gray-500 mb-1 h-4">
-                          20M
-                        </label>
-                        <input
-                          type="text"
-                          value={testsAdvanced.vitesse20M}
-                          onChange={(e) => setTestsAdvanced(p => ({ ...p, vitesse20M: e.target.value }))}
-                          className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-center text-gray-500 mb-1 h-4">
-                          30M
-                        </label>
-                        <input
-                          type="text"
-                          value={testsAdvanced.vitesse30M}
-                          onChange={(e) => setTestsAdvanced(p => ({ ...p, vitesse30M: e.target.value }))}
-                          className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-center text-gray-500 mb-1 h-4">
-                          40M
-                        </label>
-                        <input
-                          type="text"
-                          value={testsAdvanced.vitesse40M}
-                          onChange={(e) => setTestsAdvanced(p => ({ ...p, vitesse40M: e.target.value }))}
-                          className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500"
-                        />
+                    </div>
+
+                    {/* Test de vitesse - MÊME FORMAT [ 0 min ] : [ 00.00 s ] pour chaque distance */}
+                    <div className="md:col-span-12 lg:col-span-9">
+                      <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1.5 h-4">
+                        Test de vitesse
+                      </span>
+                      <div className={`grid gap-3 ${isU10 ? "grid-cols-2 max-w-sm" : "grid-cols-2 sm:grid-cols-2 xl:grid-cols-4"}`}>
+                        {(isU10 ? (["10M", "20M"] as DistanceKey[]) : (["10M", "20M", "30M", "40M"] as DistanceKey[])).map((dist) => (
+                          <div key={dist} className="min-w-0">
+                            <label className="block text-[11px] font-semibold text-center text-gray-500 mb-1 h-4">
+                              {dist}
+                            </label>
+                            <div className="flex items-center gap-1 justify-center max-w-[170px] mx-auto">
+                              {/* Case Minutes */}
+                              <div className="relative flex-1 min-w-[50px]">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  placeholder="0"
+                                  value={vitesseMin[dist]}
+                                  onChange={(e) => handleVitesseMinChange(dist, e.target.value)}
+                                  onBlur={() => handleVitesseBalance(dist)}
+                                  className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 pl-1 pr-5 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                                />
+                                <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-bold text-gray-400 pointer-events-none">
+                                  min
+                                </span>
+                              </div>
+
+                              <span className="text-gray-400 font-bold text-xs">:</span>
+
+                              {/* Case Secondes */}
+                              <div className="relative flex-[1.3] min-w-[62px]">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="00.00"
+                                  value={vitesseSec[dist]}
+                                  onChange={(e) => handleVitesseSecChange(dist, e.target.value)}
+                                  onBlur={() => handleVitesseBalance(dist)}
+                                  className="w-full text-center text-xs font-mono font-semibold rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 pl-1 pr-5 py-1.5 text-gray-900 dark:text-white outline-none focus:border-brand-500 shadow-xs"
+                                />
+                                <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-gray-400 pointer-events-none">
+                                  s
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -951,10 +1398,14 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
           <OfficialEvaluationSheet
             data={selectedSheetData}
             showPdgSignature={true}
+            isAdmin={isAdmin}
+            onDelete={isAdmin && selectedSheetId ? () => handleDeleteEvaluation(selectedSheetId) : undefined}
             onClose={() => setViewMode("history")}
           />
         )}
       </div>
+
+      <ConfirmComponent />
     </Modal>
   );
 };

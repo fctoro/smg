@@ -7,12 +7,23 @@ interface OfficialEvaluationSheetProps {
   data: FullEvaluationData;
   showPdgSignature?: boolean; // True for SuperAdmin view and official print
   onClose?: () => void;
+  isAdmin?: boolean;
+  onDelete?: () => void;
 }
+
+const formatChronoDisplay = (val?: string) => {
+  if (!val || !val.trim()) return "—";
+  const trimmed = val.trim();
+  if (trimmed.endsWith("s") || trimmed.includes("min")) return trimmed;
+  return `${trimmed} s`;
+};
 
 export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = ({
   data,
   showPdgSignature = true,
   onClose,
+  isAdmin = false,
+  onDelete,
 }) => {
   const printRef = useRef<HTMLDivElement>(null);
 
@@ -131,6 +142,8 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
     );
   };
 
+  const isU10 = (data.header?.categorie || data.category || "").trim().toLowerCase().includes("u10");
+
   const formTitle =
     formType === "GOALKEEPER"
       ? "Fiche d'Évaluation Technique — Gardien de But"
@@ -157,6 +170,18 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {isAdmin && onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 dark:border-red-800 text-xs font-bold transition-colors shadow-xs"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+              Supprimer
+            </button>
+          )}
           {onClose && (
             <button
               type="button"
@@ -230,7 +255,7 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
 
         {/* 2. Player Identification Block (Snapshot) */}
         <div className="relative z-10 bg-gray-50/90 rounded-xl border border-gray-200 p-3 mb-3 text-xs sm:text-sm">
-          <div className="grid grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div>
               <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">
                 Joueur
@@ -253,6 +278,22 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
               </span>
               <span className="font-bold text-gray-800 text-xs sm:text-sm truncate block">
                 {data.header?.poste || data.poste || "—"}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">
+                Présences
+              </span>
+              <span className="font-black text-emerald-700 font-mono text-xs sm:text-sm truncate block">
+                {data.header?.presences || data.presences || "—"}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">
+                Matchs Joués
+              </span>
+              <span className="font-black text-blue-700 font-mono text-xs sm:text-sm truncate block">
+                {data.header?.matchsJoues || data.matchsJoues || "—"}
               </span>
             </div>
             <div>
@@ -488,30 +529,34 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
                 <div className="flex items-center justify-between bg-white px-3 py-1.5 rounded border border-gray-200 text-xs font-semibold">
                   <span className="text-gray-700">Test de vivacité :</span>
                   <span className="font-mono font-bold text-gray-900 text-sm">
-                    {data.testsAdvanced?.vivacite ? `${data.testsAdvanced.vivacite} s` : "—"}
+                    {formatChronoDisplay(data.testsAdvanced?.vivacite)}
                   </span>
                 </div>
 
                 {/* Vitesse */}
                 <div className="bg-white px-3 py-1 rounded border border-gray-200 text-xs font-semibold flex items-center justify-between gap-2">
                   <span className="text-gray-700 shrink-0">Test de vitesse :</span>
-                  <div className="grid grid-cols-4 gap-1.5 text-xs font-mono font-bold text-center flex-1">
+                  <div className={`grid ${isU10 ? "grid-cols-2 max-w-[140px]" : "grid-cols-4"} gap-1.5 text-xs font-mono font-bold text-center flex-1`}>
                     <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
                       <span className="text-[9px] text-gray-400 block font-sans">10M</span>
-                      {data.testsAdvanced?.vitesse10M || "—"}
+                      {formatChronoDisplay(data.testsAdvanced?.vitesse10M)}
                     </div>
                     <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
                       <span className="text-[9px] text-gray-400 block font-sans">20M</span>
-                      {data.testsAdvanced?.vitesse20M || "—"}
+                      {formatChronoDisplay(data.testsAdvanced?.vitesse20M)}
                     </div>
-                    <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
-                      <span className="text-[9px] text-gray-400 block font-sans">30M</span>
-                      {data.testsAdvanced?.vitesse30M || "—"}
-                    </div>
-                    <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
-                      <span className="text-[9px] text-gray-400 block font-sans">40M</span>
-                      {data.testsAdvanced?.vitesse40M || "—"}
-                    </div>
+                    {!isU10 && (
+                      <>
+                        <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
+                          <span className="text-[9px] text-gray-400 block font-sans">30M</span>
+                          {formatChronoDisplay(data.testsAdvanced?.vitesse30M)}
+                        </div>
+                        <div className="bg-gray-50 py-0.5 rounded border border-gray-100">
+                          <span className="text-[9px] text-gray-400 block font-sans">40M</span>
+                          {formatChronoDisplay(data.testsAdvanced?.vitesse40M)}
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

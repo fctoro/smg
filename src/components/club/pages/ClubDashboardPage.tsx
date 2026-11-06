@@ -9,6 +9,7 @@ import PlayerTable from "@/components/club/PlayerTable";
 import { getUsersList } from "@/app/actions/user";
 import { useDashboardConfig } from "@/hooks/useDashboardConfig";
 import { useClubData } from "@/context/ClubDataContext";
+import { useUserRole } from "@/context/UserRoleContext";
 import {
   formatClubCurrency,
   formatClubDate,
@@ -39,6 +40,17 @@ const buildPeriod = (date: Date) =>
 
 export default function ClubDashboardPage() {
   const router = useRouter();
+  const { isCoach } = useUserRole();
+
+  useEffect(() => {
+    if (isCoach) {
+      router.replace("/coach");
+    }
+  }, [isCoach, router]);
+
+  if (isCoach) {
+    return null;
+  }
   const { players, parents, employees, alumni, payments, events } = useClubData();
   const { enabledWidgetKeys, enabledPlayerColumns } = useDashboardConfig();
 

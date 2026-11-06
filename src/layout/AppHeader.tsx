@@ -69,7 +69,7 @@ const AppHeader: React.FC = () => {
             {/* Cross Icon */}
           </button>
 
-          <Link href="/dashboard" className="lg:hidden">
+          <Link href={isCoach ? "/coach" : "/dashboard"} className="lg:hidden">
             <div className="flex items-center gap-2">
               <Image
                 width={36}

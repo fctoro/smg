@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { useClubData } from "@/context/ClubDataContext";
 import { useUserRole } from "@/context/UserRoleContext";
@@ -12,7 +12,9 @@ import { CoachPlayerEvaluationModal } from "../modals/CoachPlayerEvaluationModal
 import { ToastNotification } from "@/components/ui/toast/ToastNotification";
 import { RosterFormModal } from "../modals/RosterFormModal";
 import CoachMatchReportModal from "../modals/CoachMatchReportModal";
+import { shareOrDownloadMatchReport } from "@/lib/club/matchReportPdf";
 import { fetchEffectifsByCoach, deleteEffectif } from "@/lib/club/effectifs";
+import { deleteMatchAttendance } from "@/lib/club/attendance";
 import { convertRostersToCSV, downloadCSV } from "@/lib/club/rosterExport";
 import { useConfirm } from "@/hooks/useConfirm";
 import { PasswordConfirmModal } from "../modals/PasswordConfirmModal";
@@ -69,45 +71,82 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [isExportOpen]);
 
-  useEffect(() => {
-    const fetchMatchCounts = async () => {
-      try {
-        const { data, error } = await supabase
-          .from("player_attendance")
-          .select("player_id, date, saison")
-          .eq("event_type", "Match")
-          .eq("status", "Présent");
+  const fetchMatchCounts = useCallback(async () => {
+    try {
+      // 1. Récupérer toutes les dates de matchs existants dans tblEffectifs
+      const { data: effectifs } = await supabase
+        .from("tblEffectifs")
+        .select("id, date_match");
 
-        if (error) {
-          console.error("Error fetching match counts:", error);
-          return;
-        }
+      const validDates = new Set((effectifs || []).map((e: any) => e.date_match).filter(Boolean));
 
-        if (data) {
-          const datesByPlayer = new Map<string, Set<string>>();
-          data.forEach((row: any) => {
-            if (!row.player_id) return;
-            if (!datesByPlayer.has(row.player_id)) {
-              datesByPlayer.set(row.player_id, new Set());
-            }
-            if (row.date) {
-              datesByPlayer.get(row.player_id)!.add(row.date);
-            }
-          });
+      // 2. Récupérer les présences aux matchs
+      const { data, error } = await supabase
+        .from("player_attendance")
+        .select("id, player_id, date, saison")
+        .eq("event_type", "Match")
+        .eq("status", "Présent");
 
-          const map = new Map<string, number>();
-          datesByPlayer.forEach((dates, pid) => {
-            map.set(pid, dates.size);
-          });
-          setPlayerMatchCounts(map);
-        }
-      } catch (err) {
-        console.error("Error loading player match counts:", err);
+      if (error) {
+        console.error("Error fetching match counts:", error);
+        return;
       }
-    };
 
-    fetchMatchCounts();
+      if (data) {
+        // Nettoyer automatiquement les présences orphelines dont le match a été supprimé
+        const orphanIds = data
+          .filter((row: any) => row.date && !validDates.has(row.date))
+          .map((row: any) => row.id);
+
+        if (orphanIds.length > 0) {
+          supabase
+            .from("player_attendance")
+            .delete()
+            .in("id", orphanIds)
+            .then(() => {})
+            .catch(console.error);
+        }
+
+        // Ne compter que les présences de matchs réellement existants
+        const validRows = data.filter((row: any) => row.date && validDates.has(row.date));
+
+        const datesByPlayer = new Map<string, Set<string>>();
+        validRows.forEach((row: any) => {
+          if (!row.player_id) return;
+          if (!datesByPlayer.has(row.player_id)) {
+            datesByPlayer.set(row.player_id, new Set());
+          }
+          if (row.date) {
+            datesByPlayer.get(row.player_id)!.add(row.date);
+          }
+        });
+
+        const map = new Map<string, number>();
+        datesByPlayer.forEach((dates, pid) => {
+          map.set(pid, dates.size);
+        });
+        setPlayerMatchCounts(map);
+      }
+    } catch (err) {
+      console.error("Error loading player match counts:", err);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchMatchCounts();
+  }, [fetchMatchCounts]);
+
+  // Active Tab derived directly from initialTab or queryTab
+  const activeTab: "liste" | "effectifs" =
+    initialTab === "effectifs" || queryTab === "effectifs" || queryTab === "effectifs-match"
+      ? "effectifs"
+      : "liste";
+
+  useEffect(() => {
+    if (activeTab === "liste") {
+      fetchMatchCounts();
+    }
+  }, [activeTab, fetchMatchCounts]);
 
   useEffect(() => {
     if (evalSuccessMessage) {
@@ -117,12 +156,6 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
       return () => clearTimeout(timer);
     }
   }, [evalSuccessMessage]);
-  
-  // Active Tab derived directly from initialTab or queryTab
-  const activeTab: "liste" | "effectifs" =
-    initialTab === "effectifs" || queryTab === "effectifs" || queryTab === "effectifs-match"
-      ? "effectifs"
-      : "liste";
   const [selectedCategory, setSelectedCategory] = useState<string>("");
 
   // Rosters State
@@ -132,6 +165,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
   const [selectedRoster, setSelectedRoster] = useState<Effectif | null>(null);
   const [selectedReportRoster, setSelectedReportRoster] = useState<Effectif | null>(null);
   const [rosterToDelete, setRosterToDelete] = useState<Effectif | null>(null);
+  const [rosterToEdit, setRosterToEdit] = useState<Effectif | null>(null);
   const [rosterPeriodFilter, setRosterPeriodFilter] = useState("all");
   const [rosterMonthFilter, setRosterMonthFilter] = useState("all");
 
@@ -168,6 +202,21 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
     }
   }, [categoriesToDisplay, selectedCategory]);
 
+  // Categories logic: coach only deals with active players (must be called before any early return)
+  const coachPlayers = useMemo(() => {
+    return allPlayers.filter((p) => {
+      const isActive = (p.statut || "").toLowerCase() === "actif";
+      if (!isActive) return false;
+      if (!userCategories || userCategories.length === 0) return true;
+      const playerCat = (p.categorie || "").trim().toLowerCase();
+      return userCategories.some((c) => (c || "").trim().toLowerCase() === playerCat);
+    });
+  }, [allPlayers, userCategories]);
+
+  const allActivePlayers = useMemo(() => {
+    return allPlayers.filter((p) => (p.statut || "").toLowerCase() === "actif");
+  }, [allPlayers]);
+
   if (!hydrated) {
     return (
       <div className="space-y-6">
@@ -177,11 +226,6 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
       </div>
     );
   }
-
-  // Categories logic
-  const coachPlayers = allPlayers.filter(
-    (p) => userCategories && userCategories.includes(p.categorie)
-  );
 
   const playersByCategory = coachPlayers.reduce((acc, player) => {
     const cat = player.categorie || "Sans Catégorie";
@@ -212,7 +256,12 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
   const confirmDeleteRoster = async () => {
     if (!rosterToDelete) return;
     await deleteEffectif(rosterToDelete.id);
-    loadRosters();
+    if (rosterToDelete.date_match) {
+      // Purger toutes les présences de match associées à cette date
+      await deleteMatchAttendance(rosterToDelete.date_match);
+    }
+    await loadRosters();
+    await fetchMatchCounts();
     setRosterToDelete(null);
   };
 
@@ -220,6 +269,24 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
     const playersMap = coachPlayers.reduce((acc, p) => { acc[p.id] = p; return acc; }, {} as Record<string, Player>);
     const csvContent = convertRostersToCSV([roster], playersMap);
     downloadCSV(csvContent, `Effectif_${roster.nom}.csv`);
+  };
+
+  const [isSharingReport, setIsSharingReport] = useState(false);
+
+  const handleQuickShare = async (roster: Effectif) => {
+    setIsSharingReport(true);
+    try {
+      const res = await shareOrDownloadMatchReport({ effectif: roster, players: allPlayers, action: "auto" });
+      if (res.method === "share") {
+        setEvalSuccessMessage("Rapport de match partagé avec succès !");
+      } else if (res.method === "download") {
+        setEvalSuccessMessage("Rapport PDF téléchargé avec succès !");
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsSharingReport(false);
+    }
   };
 
   const handleExportAllRosters = () => {
@@ -434,12 +501,15 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
   const getScorers = (roster: Effectif) => {
     const events = (roster as any).match_events || [];
     const goalEvents = events.filter((e: any) => e.type === "goal");
-    const scorersMap = new Map<string, { name: string; count: number }>();
+    const scorersMap = new Map<string, { name: string; count: number; minutes: (number | string)[] }>();
     goalEvents.forEach((ev: any) => {
       const p = coachPlayers.find(pl => pl.id === ev.scorerId) || allPlayers.find(pl => pl.id === ev.scorerId);
       const name = p ? (p.nom ? `${p.prenom ? p.prenom.charAt(0) + '. ' : ''}${p.nom}` : p.prenom || "Joueur") : "Joueur";
-      const cur = scorersMap.get(ev.scorerId) || { name, count: 0 };
+      const cur = scorersMap.get(ev.scorerId) || { name, count: 0, minutes: [] as (number | string)[] };
       cur.count += 1;
+      if (ev.minute !== undefined && ev.minute !== null && ev.minute !== "") {
+        cur.minutes.push(ev.minute);
+      }
       scorersMap.set(ev.scorerId, cur);
     });
     return Array.from(scorersMap.values());
@@ -448,11 +518,14 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
   const getOpponentScorers = (roster: Effectif) => {
     const events = (roster as any).match_events || [];
     const oppGoals = events.filter((e: any) => e.type === "opponent_goal" || e.team === "opponent");
-    const scorersMap = new Map<string, { name: string; count: number }>();
+    const scorersMap = new Map<string, { name: string; count: number; minutes: (number | string)[] }>();
     oppGoals.forEach((ev: any) => {
       const name = ev.scorerName?.trim() || "Buteur adverse";
-      const cur = scorersMap.get(name) || { name, count: 0 };
+      const cur = scorersMap.get(name) || { name, count: 0, minutes: [] as (number | string)[] };
       cur.count += 1;
+      if (ev.minute !== undefined && ev.minute !== null && ev.minute !== "") {
+        cur.minutes.push(ev.minute);
+      }
       scorersMap.set(name, cur);
     });
     return Array.from(scorersMap.values());
@@ -486,17 +559,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
               ))}
             </select>
             
-            {filteredRosters.length > 0 && (
-              <button
-                onClick={handleExportAllRosters}
-                className="inline-flex h-9 items-center justify-center rounded-lg border border-transparent bg-emerald-500 px-4 text-sm font-medium text-white shadow-sm hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-700 transition-colors"
-              >
-                <svg className="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Export CSV
-              </button>
-            )}
+
             
             <button
               onClick={() => {
@@ -518,6 +581,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
             columns={["avatarNom", "poste", "sexe", "statut", "categorie", "saison", "matchsJoues", "actions"]}
             title="Liste Globale des Joueurs"
             showToolbar={true}
+            hideStatusFilter={true}
             pageSize={10}
             availableCategories={userCategories}
             playerMatchCounts={playerMatchCounts}
@@ -652,103 +716,172 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
                           {isToroHome ? (
                             <>
                               <div className="col-span-5 text-right space-y-0.5 min-w-0">
-                                {scorers.map(s => (
-                                  <div key={s.name} className="font-medium truncate" title={`${s.name} ${s.count > 1 ? `(${s.count})` : ""}`}>
-                                    {s.name} {s.count > 1 ? `(${s.count})` : ""}
-                                  </div>
-                                ))}
+                                {scorers.map(s => {
+                                  const minText = s.minutes.length > 0 ? ` (${s.minutes.map(m => String(m).includes("'") ? m : `${m}'`).join(", ")})` : (s.count > 1 ? ` (${s.count})` : "");
+                                  return (
+                                    <div key={s.name} className="font-medium truncate" title={`${s.name}${minText}`}>
+                                      {s.name} <span className="font-normal text-[10px] opacity-80">{minText}</span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                               <div className="col-span-2 flex justify-center pt-0.5 min-w-0">
                                 <span className="text-xs sm:text-sm leading-none">⚽</span>
                               </div>
                               <div className="col-span-5 text-left space-y-0.5 min-w-0">
-                                {oppScorers.map(s => (
-                                  <div key={s.name} className="font-medium text-gray-600 dark:text-gray-400 truncate" title={`${s.name} ${s.count > 1 ? `(${s.count})` : ""}`}>
-                                    {s.name} {s.count > 1 ? `(${s.count})` : ""}
-                                  </div>
-                                ))}
+                                {oppScorers.map(s => {
+                                  const minText = s.minutes.length > 0 ? ` (${s.minutes.map(m => String(m).includes("'") ? m : `${m}'`).join(", ")})` : (s.count > 1 ? ` (${s.count})` : "");
+                                  return (
+                                    <div key={s.name} className="font-medium text-gray-600 dark:text-gray-400 truncate" title={`${s.name}${minText}`}>
+                                      {s.name} <span className="font-normal text-[10px] opacity-80">{minText}</span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </>
                           ) : (
                             <>
                               <div className="col-span-5 text-right space-y-0.5 min-w-0">
-                                {oppScorers.map(s => (
-                                  <div key={s.name} className="font-medium text-gray-600 dark:text-gray-400 truncate" title={`${s.name} ${s.count > 1 ? `(${s.count})` : ""}`}>
-                                    {s.name} {s.count > 1 ? `(${s.count})` : ""}
-                                  </div>
-                                ))}
+                                {oppScorers.map(s => {
+                                  const minText = s.minutes.length > 0 ? ` (${s.minutes.map(m => String(m).includes("'") ? m : `${m}'`).join(", ")})` : (s.count > 1 ? ` (${s.count})` : "");
+                                  return (
+                                    <div key={s.name} className="font-medium text-gray-600 dark:text-gray-400 truncate" title={`${s.name}${minText}`}>
+                                      {s.name} <span className="font-normal text-[10px] opacity-80">{minText}</span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                               <div className="col-span-2 flex justify-center pt-0.5 min-w-0">
                                 <span className="text-xs sm:text-sm leading-none">⚽</span>
                               </div>
                               <div className="col-span-5 text-left space-y-0.5 min-w-0">
-                                {scorers.map(s => (
-                                  <div key={s.name} className="font-medium truncate" title={`${s.name} ${s.count > 1 ? `(${s.count})` : ""}`}>
-                                    {s.name} {s.count > 1 ? `(${s.count})` : ""}
-                                  </div>
-                                ))}
+                                {scorers.map(s => {
+                                  const minText = s.minutes.length > 0 ? ` (${s.minutes.map(m => String(m).includes("'") ? m : `${m}'`).join(", ")})` : (s.count > 1 ? ` (${s.count})` : "");
+                                  return (
+                                    <div key={s.name} className="font-medium truncate" title={`${s.name}${minText}`}>
+                                      {s.name} <span className="font-normal text-[10px] opacity-80">{minText}</span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </>
                           )}
                         </div>
                       )}
 
+                      {/* Statut Résultat & Fin de match */}
+                      {hasScore ? (
+                        <div className="my-1.5 flex justify-center">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-xs">
+                            <span className="h-1.5 w-1.5 rounded-full bg-white"></span>
+                            Enregistré
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="my-1.5 flex justify-center">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                            <svg className="w-3.5 h-3.5 text-amber-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                            </svg>
+                            <span>En attente du résultat</span>
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Statut Formation Tactique */}
                       {roster.tactique_id ? (
-                        <div className="mt-1 sm:mt-2 mb-2 sm:mb-3 text-[10px] sm:text-xs flex items-center gap-1 text-brand-600 dark:text-brand-400 min-w-0">
-                          <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-                          </svg>
-                          <Link href={`/coach?tab=tactiques&planId=${roster.tactique_id}&effectifId=${roster.id}`} className="hover:underline font-medium truncate">
-                            Voir Tactique
+                        <div className="mt-2 mb-2 flex items-center justify-between text-[11px]">
+                          <span className="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
+                            <svg className="h-3.5 w-3.5 text-emerald-500 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                            </svg>
+                            Formation officielle validée
+                          </span>
+                          <Link href={`/coach?tab=tactiques&planId=${roster.tactique_id}&effectifId=${roster.id}`} className="font-semibold underline text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200">
+                            Voir le terrain
                           </Link>
                         </div>
                       ) : (
-                        <div className="mt-1 sm:mt-2 mb-2 sm:mb-3 text-[10px] sm:text-xs flex items-center gap-1 text-gray-500 dark:text-gray-400 min-w-0">
-                          <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
-                          </svg>
-                          <Link href={`/coach?tab=tactiques&effectifId=${roster.id}`} className="hover:underline hover:text-brand-600 dark:hover:text-brand-400 transition-colors truncate">
-                            <span className="hidden sm:inline">Ouvrir sur le terrain</span>
-                            <span className="sm:hidden">Terrain</span>
+                        <div className="mt-2 mb-2 text-center">
+                          <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            <svg className="h-3.5 w-3.5 shrink-0 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                            </svg>
+                            <span>Formation officielle non définie</span>
+                          </div>
+                          <Link href={`/coach?tab=tactiques&effectifId=${roster.id}`} className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 dark:hover:text-brand-300 underline">
+                            <span>Composer la formation</span> &rarr;
                           </Link>
                         </div>
                       )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 border-t border-gray-100 dark:border-gray-800 pt-2 sm:pt-3 mt-2 sm:mt-3">
-                      <button
-                        onClick={() => setSelectedReportRoster(roster)}
-                        className="w-full sm:flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors shadow-xs cursor-pointer"
-                      >
-                        <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                        </svg>
-                        <span className="truncate">{hasScore ? "Rapport" : "Score"}</span>
-                      </button>
-                      
-                      <div className="flex items-center justify-between sm:justify-end gap-1 sm:gap-1.5">
+                      {hasScore ? (
                         <button
-                          onClick={() => handleExportRoster(roster)}
-                          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-xs cursor-pointer"
-                          title="Exporter CSV"
+                          onClick={() => setSelectedReportRoster(roster)}
+                          className="w-full sm:flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-gray-700 dark:text-gray-200 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 rounded-lg transition-colors border border-gray-200 dark:border-gray-700 shadow-xs cursor-pointer"
+                        >
+                          <svg className="w-3.5 h-3.5 shrink-0 text-gray-500 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                          </svg>
+                          <span>Voir le rapport</span>
+                        </button>
+                      ) : !roster.tactique_id ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="w-full sm:flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg cursor-not-allowed shadow-xs"
+                          title="La formation tactique doit être composée et validée avant de pouvoir saisir le score"
+                        >
+                          <svg className="w-3.5 h-3.5 shrink-0 text-gray-400 dark:text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                          </svg>
+                          <span>Saisir le score</span>
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => setSelectedReportRoster(roster)}
+                          className="w-full sm:flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors shadow-xs cursor-pointer active:scale-[0.98]"
                         >
                           <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                          </svg>
-                          <span>CSV</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSelectedRoster(roster);
-                            setIsRosterModalOpen(true);
-                          }}
-                          className="inline-flex items-center justify-center h-7 w-7 text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 transition-colors shadow-xs shrink-0 cursor-pointer"
-                          title="Modifier le match"
-                        >
-                          <svg className="w-3.5 h-3.5 text-gray-600 dark:text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                           </svg>
+                          <span>Saisir le score</span>
                         </button>
+                      )}
+                      
+                      <div className="flex items-center justify-between sm:justify-end gap-1 sm:gap-1.5">
+                        {hasScore && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickShare(roster);
+                            }}
+                            disabled={isSharingReport}
+                            className="inline-flex items-center justify-center h-7 w-7 text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 transition-colors shadow-xs shrink-0 cursor-pointer disabled:opacity-50"
+                            title="Partager ou télécharger le rapport officiel (PDF)"
+                          >
+                            <svg className="w-3.5 h-3.5 text-gray-600 dark:text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+                            </svg>
+                          </button>
+                        )}
+                        {!hasScore && (
+                          <button
+                            onClick={() => {
+                              setSelectedRoster(roster);
+                              setIsRosterModalOpen(true);
+                            }}
+                            className="inline-flex items-center justify-center h-7 w-7 text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 transition-colors shadow-xs shrink-0 cursor-pointer"
+                            title="Modifier le match"
+                          >
+                            <svg className="w-3.5 h-3.5 text-gray-600 dark:text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                            </svg>
+                          </button>
+                        )}
                         <button
                           onClick={() => setRosterToDelete(roster)}
                           className="inline-flex items-center justify-center h-7 w-7 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 dark:bg-red-900/30 dark:border-red-800 dark:text-red-400 transition-colors shadow-xs shrink-0 cursor-pointer"
@@ -809,6 +942,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
         }}
         categories={categoriesToDisplay}
         players={coachPlayers}
+        allPlayers={allActivePlayers}
         coachEmail={coachEmail}
         initialData={selectedRoster}
         onSuccess={handleRosterSuccess}
@@ -831,7 +965,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
           isOpen={!!selectedReportRoster}
           onClose={() => setSelectedReportRoster(null)}
           effectif={selectedReportRoster}
-          players={coachPlayers}
+          players={allPlayers}
           onSuccess={(updatedRoster) => {
             setRosters(prev => prev.map(r => r.id === updatedRoster.id ? updatedRoster : r));
           }}

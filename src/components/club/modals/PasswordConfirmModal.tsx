@@ -13,6 +13,7 @@ interface PasswordConfirmModalProps {
   userEmail?: string;
   confirmText?: string;
   cancelText?: string;
+  isDestructive?: boolean;
 }
 
 export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
@@ -24,6 +25,7 @@ export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
   userEmail,
   confirmText = "Supprimer définitivement",
   cancelText = "Annuler",
+  isDestructive = true,
 }) => {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -69,12 +71,12 @@ export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
       });
 
       if (signInError) {
-        setError("Mot de passe incorrect. Suppression annulée.");
+        setError("Mot de passe incorrect. Action annulée.");
         setIsVerifying(false);
         return;
       }
 
-      // 3. Password verified! Execute destructive callback
+      // 3. Password verified! Execute callback
       await onConfirm();
       handleClose();
     } catch (err: any) {
@@ -88,17 +90,34 @@ export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
   return (
     <Modal isOpen={isOpen} onClose={handleClose} className="max-w-md p-0 overflow-hidden">
       <div className="p-6">
-        {/* Warning Icon & Header */}
+        {/* Header Icon & Title */}
         <div className="flex items-start gap-4">
-          <div className="flex-shrink-0 w-11 h-11 rounded-full bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 flex items-center justify-center">
-            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-              />
-            </svg>
+          <div
+            className={`flex-shrink-0 w-11 h-11 rounded-full flex items-center justify-center ${
+              isDestructive
+                ? "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400"
+                : "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
+            }`}
+          >
+            {isDestructive ? (
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+                />
+              </svg>
+            ) : (
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+                />
+              </svg>
+            )}
           </div>
           <div className="flex-1 min-w-0">
             <h3 className="text-lg font-bold text-gray-900 dark:text-white">
@@ -126,13 +145,17 @@ export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
                 }}
                 disabled={isVerifying}
                 placeholder="Entrez votre mot de passe"
-                className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3.5 py-2.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:border-red-500 focus:outline-none focus:ring-1 focus:ring-red-500 pr-10"
+                className={`w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3.5 py-2.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-1 pr-10 ${
+                  isDestructive
+                    ? "focus:border-red-500 focus:ring-red-500"
+                    : "focus:border-brand-500 focus:ring-brand-500"
+                }`}
                 autoFocus
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
                 tabIndex={-1}
               >
                 {showPassword ? (
@@ -178,14 +201,18 @@ export const PasswordConfirmModal: React.FC<PasswordConfirmModalProps> = ({
               type="button"
               onClick={handleClose}
               disabled={isVerifying}
-              className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors disabled:opacity-50"
+              className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors disabled:opacity-50 cursor-pointer"
             >
               {cancelText}
             </button>
             <button
               type="submit"
               disabled={isVerifying || !password}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-red-600 hover:bg-red-700 text-white px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 shadow-sm"
+              className={`inline-flex items-center justify-center gap-2 rounded-lg text-white px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 shadow-sm cursor-pointer ${
+                isDestructive
+                  ? "bg-red-600 hover:bg-red-700"
+                  : "bg-[#0a2347] hover:bg-[#0d2d62]"
+              }`}
             >
               {isVerifying ? (
                 <>

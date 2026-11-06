@@ -17,6 +17,8 @@ import { getCurrentSeason } from "@/lib/club/season";
 import { CardSkeleton } from "@/components/ui/skeleton/Skeleton";
 import { CalenderIcon } from "@/icons";
 import { PasswordConfirmModal } from "../modals/PasswordConfirmModal";
+import { fetchAllEffectifs } from "@/lib/club/effectifs";
+import { Effectif } from "@/types/club";
 
 export interface AttendanceSession {
   id: string; // key: `${date}___${eventType}___${categorie}`
@@ -59,6 +61,7 @@ export default function CoachAttendancePage() {
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string>("all");
   const [historyTypeFilter, setHistoryTypeFilter] = useState<string>("all");
   const [sessionToDelete, setSessionToDelete] = useState<AttendanceSession | null>(null);
+  const [effectifs, setEffectifs] = useState<Effectif[]>([]);
 
   // Feedback Notifications
   const [submitFeedback, setSubmitFeedback] = useState<{
@@ -110,8 +113,12 @@ export default function CoachAttendancePage() {
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const data = await fetchAllAttendance(getCurrentSeason());
+      const [data, effList] = await Promise.all([
+        fetchAllAttendance(getCurrentSeason()),
+        fetchAllEffectifs(),
+      ]);
       setAllAttendanceRows(data);
+      setEffectifs(effList);
     } catch (err) {
       console.error("Error loading attendance history:", err);
     } finally {
@@ -147,18 +154,48 @@ export default function CoachAttendancePage() {
 
     allAttendanceRows.forEach((row) => {
       const player = playerMap.get(row.player_id);
-      if (!player || !player.categorie) return;
+      if (!player) return;
 
-      const playerCatLower = player.categorie.toLowerCase();
-      if (!allowedCats.has(playerCatLower)) return;
+      let sessionCategory = player.categorie || "";
 
-      const key = `${row.date}___${row.event_type}___${player.categorie}`;
+      // For Match events, prioritize the category of the official effectif (match)
+      if (row.event_type === "Match") {
+        // 1. Look for an effectif on this date that contains this player
+        const playerEffectif = effectifs.find(
+          (eff) => eff.date_match === row.date && eff.joueurs?.includes(row.player_id)
+        );
+        if (playerEffectif?.categorie) {
+          sessionCategory = playerEffectif.categorie;
+        } else {
+          // 2. Check if an effectif exists on this date for the player's category
+          const catEffectif = effectifs.find(
+            (eff) =>
+              eff.date_match === row.date &&
+              eff.categorie.toLowerCase().trim() === (player.categorie || "").toLowerCase().trim()
+          );
+          if (catEffectif?.categorie) {
+            sessionCategory = catEffectif.categorie;
+          } else {
+            // 3. Fallback: single effectif held on that date
+            const anyEffectifOnDate = effectifs.filter((eff) => eff.date_match === row.date);
+            if (anyEffectifOnDate.length === 1) {
+              sessionCategory = anyEffectifOnDate[0].categorie;
+            }
+          }
+        }
+      }
+
+      if (!sessionCategory) return;
+      const catLower = sessionCategory.toLowerCase().trim();
+      if (!allowedCats.has(catLower)) return;
+
+      const key = `${row.date}___${row.event_type}___${sessionCategory}`;
       let session = grouped.get(key);
       if (!session) {
         session = {
           date: row.date,
           eventType: row.event_type,
-          categorie: player.categorie,
+          categorie: sessionCategory,
           saison: row.saison,
           playerIds: new Set<string>(),
           presentPlayers: new Set<string>(),
@@ -208,7 +245,7 @@ export default function CoachAttendancePage() {
     // Sort descending by date
     list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     return list;
-  }, [allAttendanceRows, playerMap, availableCategories, categoryTotalMap]);
+  }, [allAttendanceRows, playerMap, availableCategories, categoryTotalMap, effectifs]);
 
   // Filtered Sessions for the table
   const filteredSessions = useMemo(() => {
@@ -239,20 +276,30 @@ export default function CoachAttendancePage() {
   // Players in view for form mode
   const playersInView = useMemo(() => {
     if (!selectedCategory) return [];
-    let list = activePlayers.filter(
-      (p) => p.categorie?.toLowerCase() === selectedCategory.toLowerCase()
+    const catLower = selectedCategory.toLowerCase().trim();
+    const matchEffectif = eventType === "Match"
+      ? effectifs.find((eff) => eff.date_match === selectedDate && eff.categorie.toLowerCase().trim() === catLower)
+      : null;
+    const rosterSet = new Set(matchEffectif?.joueurs || []);
+
+    let list = allPlayers.filter(
+      (p) =>
+        (p.statut !== "alumni" && p.statut !== "inactif" && p.categorie?.toLowerCase().trim() === catLower) ||
+        rosterSet.has(p.id)
     );
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
       list = list.filter(
         (p) =>
-          (p.nom && p.nom.toLowerCase().includes(q)) ||
+          p.nom.toLowerCase().includes(q) ||
+          p.prenom.toLowerCase().includes(q) ||
           (p.prenom && p.prenom.toLowerCase().includes(q)) ||
           (p.matricule && p.matricule.toLowerCase().includes(q))
       );
     }
     return list;
-  }, [activePlayers, selectedCategory, searchQuery]);
+  }, [allPlayers, selectedCategory, searchQuery, eventType, selectedDate, effectifs]);
 
   // Load existing attendances when opening form for date & category & eventType
   useEffect(() => {
@@ -721,16 +768,47 @@ export default function CoachAttendancePage() {
                           {/* Actions */}
                           <td className="px-5 py-4 whitespace-nowrap text-right">
                             <div className="flex items-center justify-end gap-2">
-                              <button
-                                onClick={() => handleEditSession(session)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 transition-colors shadow-xs"
-                                title="Modifier cette feuille d'appel"
-                              >
-                                <svg className="w-3.5 h-3.5 text-gray-600 dark:text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                </svg>
-                                <span>Modifier</span>
-                              </button>
+                              {(() => {
+                                const matchingEffectif = session.eventType === "Match"
+                                  ? effectifs.find(
+                                      (eff) =>
+                                        eff.date_match === session.date &&
+                                        eff.categorie.toLowerCase().trim() === session.categorie.toLowerCase().trim()
+                                    )
+                                  : null;
+                                const isOfficialMatch = Boolean(
+                                  matchingEffectif &&
+                                  matchingEffectif.score_toro !== null &&
+                                  matchingEffectif.score_toro !== undefined
+                                );
+
+                                if (isOfficialMatch) {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
+                                      title="Feuille de match officielle enregistrée (non modifiable)"
+                                    >
+                                      <svg className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                                      </svg>
+                                      <span>Match officiel</span>
+                                    </span>
+                                  );
+                                }
+
+                                return (
+                                  <button
+                                    onClick={() => handleEditSession(session)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 transition-colors shadow-xs"
+                                    title="Modifier cette feuille d'appel"
+                                  >
+                                    <svg className="w-3.5 h-3.5 text-gray-600 dark:text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                    </svg>
+                                    <span>Modifier</span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 onClick={() => setSessionToDelete(session)}
@@ -781,10 +859,8 @@ export default function CoachAttendancePage() {
                 </h2>
                 <p className="text-xs text-gray-500">
                   {isEditingSession
-                    ? `Modification de l'appel du ${selectedDate} (${selectedCategory} - ${eventType}).`
-                    : eventType === "Match"
-                    ? "Cochez les joueurs ayant disputé la rencontre puis validez."
-                    : "Suivi des présences, retards et blessures • Enregistrement en direct."}
+                    ? `Modification de l'appel du ${selectedDate} (${selectedCategory}).`
+                    : "Suivi des présences, retards et blessures aux entraînements • Enregistrement en direct."}
                 </p>
               </div>
             </div>
@@ -792,7 +868,7 @@ export default function CoachAttendancePage() {
 
           {/* Form Filter Bar */}
           <div className="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-5 shadow-xs border border-gray-100 dark:border-gray-800">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
               {/* Recherche Joueur */}
               <div>
                 <label className="block text-xs font-medium text-gray-500 mb-1">Rechercher un joueur</label>
@@ -819,19 +895,6 @@ export default function CoachAttendancePage() {
                     </button>
                   )}
                 </div>
-              </div>
-
-              {/* Type d'événement */}
-              <div>
-                <label className="block text-xs font-medium text-gray-500 mb-1">Type d'événement</label>
-                <select
-                  value={eventType}
-                  onChange={(e) => setEventType(e.target.value as EventType)}
-                  className="w-full rounded-lg border border-gray-300 bg-transparent px-4 py-2.5 text-sm outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-900 font-semibold text-gray-800 dark:text-white"
-                >
-                  <option value="Entraînement">Entraînement</option>
-                  <option value="Match">Match</option>
-                </select>
               </div>
 
               {/* Catégorie */}

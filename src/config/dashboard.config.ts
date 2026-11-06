@@ -25,15 +25,82 @@ export const DEFAULT_CATEGORIES = [
   "ti toro",
   "U8",
   "U10",
+  "U11",
   "U12",
+  "U13",
   "U14",
+  "U15",
   "U16",
+  "U17",
   "U18",
   "U19",
   "U20",
   "fc toro",
   "Senior",
 ];
+
+export interface FootballPositionOption {
+  value: string;
+  label: string;
+}
+
+export interface FootballPositionGroup {
+  group: string;
+  options: FootballPositionOption[];
+}
+
+export const FOOTBALL_POSITIONS: FootballPositionGroup[] = [
+  {
+    group: "Gardiens de but",
+    options: [
+      { value: "Gardien de but", label: "Gardien de but" },
+      { value: "Gardien", label: "Gardien" },
+    ],
+  },
+  {
+    group: "Défenseurs",
+    options: [
+      { value: "Défenseur central", label: "Défenseur central (DC)" },
+      { value: "Défenseur central gauche", label: "Défenseur central gauche (DCG)" },
+      { value: "Défenseur central droit", label: "Défenseur central droit (DCD)" },
+      { value: "Latéral gauche", label: "Latéral gauche (DG)" },
+      { value: "Latéral droit", label: "Latéral droit (DD)" },
+      { value: "Piston gauche", label: "Piston gauche (DLG)" },
+      { value: "Piston droit", label: "Piston droit (DLD)" },
+      { value: "Défenseur", label: "Défenseur (Polyvalent)" },
+    ],
+  },
+  {
+    group: "Milieux de terrain",
+    options: [
+      { value: "Milieu", label: "Milieu (Polyvalent)" },
+      { value: "Milieu défensif", label: "Milieu défensif / Sentinelle (N°6)" },
+      { value: "Milieu central", label: "Milieu central / Relayeur (N°8)" },
+      { value: "Milieu offensif", label: "Milieu offensif / Meneur (N°10)" },
+      { value: "Milieu gauche", label: "Milieu gauche (MG)" },
+      { value: "Milieu droit", label: "Milieu droit (MD)" },
+      { value: "Milieu de terrain", label: "Milieu de terrain (Polyvalent)" },
+    ],
+  },
+  {
+    group: "Attaquants",
+    options: [
+      { value: "Avant-centre", label: "Avant-centre / Buteur (N°9)" },
+      { value: "Deuxième attaquant", label: "Deuxième attaquant / Soutien (N°9.5)" },
+      { value: "Ailier gauche", label: "Ailier gauche (AG)" },
+      { value: "Ailier droit", label: "Ailier droit (AD)" },
+      { value: "Attaquant", label: "Attaquant (Polyvalent)" },
+    ],
+  },
+  {
+    group: "Formation / Polyvalent",
+    options: [
+      { value: "Joueur", label: "Joueur (Non spécifié)" },
+    ],
+  },
+];
+
+export const ALL_POSTE_VALUES = FOOTBALL_POSITIONS.flatMap(g => g.options.map(o => o.value));
 
 export interface DashboardWidgetConfig {
   key: DashboardWidgetKey;

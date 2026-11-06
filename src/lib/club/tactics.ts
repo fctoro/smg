@@ -1,9 +1,17 @@
+export interface StaffMember {
+  id: string;
+  role: string;
+  name: string;
+}
+
 export interface SavedTacticalPlan {
   id: string;
   name: string;
   formationId: string;
   assignments: Record<string, string>;
   benchIds?: string[];
+  staff?: StaffMember[];
+  customJerseyNumbers?: Record<string, string>;
   createdAt: string;
 }
 
@@ -54,4 +62,22 @@ export function deletePlan(id: string) {
 
 export function getTacticalPlan(id: string): SavedTacticalPlan | undefined {
   return getSavedPlans().find((p) => p.id === id);
+}
+
+export function getCategoryTeamSize(categoryName?: string): number {
+  if (!categoryName || categoryName === "all") return 11;
+  const cat = categoryName.toLowerCase().trim();
+  if (cat.includes("u8") || cat.includes("u-8") || cat.includes("ti toro") || cat.includes("u7") || cat.includes("u9")) {
+    return 5;
+  }
+  if (cat.includes("u10") || cat.includes("u-10")) {
+    return 7;
+  }
+  if (cat.includes("u11")) {
+    return 8;
+  }
+  if (cat.includes("u12") || cat.includes("u-12")) {
+    return 9;
+  }
+  return 11;
 }

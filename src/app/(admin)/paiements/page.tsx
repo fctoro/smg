@@ -435,9 +435,20 @@ function PaymentsPageContent() {
 
   const openEditModal = (payment: (typeof payments)[number]) => {
     setEditingPayment(payment);
-    setNewAmount("");
+    const b = calculateBalance(payment);
+    const targetDevise = (payment.devise as "US" | "HTG") || "US";
+    const tauxEff = payment.taux || 0;
+    let initialSolde: number | "" = "";
+    if (b.balance > 0) {
+      if (targetDevise === "HTG") {
+        initialSolde = b.devise === "HTG" ? b.balance : (tauxEff > 0 ? Math.round(b.balance * tauxEff) : 0);
+      } else {
+        initialSolde = b.devise === "HTG" ? (tauxEff > 0 ? Number((b.balance / tauxEff).toFixed(2)) : 0) : Number(b.balance.toFixed(2));
+      }
+    }
+    setNewAmount(initialSolde > 0 ? initialSolde : "");
     setNewPaymentDate(new Date().toISOString().split("T")[0]);
-    setEditDevise((payment.devise as "US" | "HTG") || "US");
+    setEditDevise(targetDevise);
     setEditTaux(payment.taux || 0);
     setEditError("");
     paymentPhotoPreviews.forEach((p) => {
@@ -2835,256 +2846,6 @@ function PaymentsPageContent() {
         </div>
       </div>
 
-      {editingPayment && (
-        <div
-          className="fixed inset-0 z-[999999] flex items-center justify-center bg-black/50 p-4 sm:p-6 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="edit-payment-title"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closeEditModal();
-          }}
-        >
-          <div className="w-full max-w-md max-h-[85vh] flex flex-col rounded-xl bg-white p-6 shadow-xl dark:bg-gray-900 my-auto">
-            <div className="mb-4 flex items-start justify-between gap-4 shrink-0 pb-3 border-b border-gray-100 dark:border-gray-800">
-              <div>
-                <h2 id="edit-payment-title" className="text-lg font-semibold text-gray-800 dark:text-white">
-                  {editingPayment.remarque?.includes("[PROGRAMME:")
-                    ? "Régler le solde du programme"
-                    : "Modifier le paiement / Solde"}
-                </h2>
-                <p className="mt-1 text-base font-bold text-brand-600 dark:text-brand-400">
-                  {getPlayerFullName(playerMap.get(editingPayment.playerId)!)}
-                </p>
-                {editingPayment.remarque?.includes("[PROGRAMME:") && (() => {
-                  const prog = getProgrammeNameFromRemark(editingPayment.remarque);
-                  return (
-                    <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 px-2 py-0.5 rounded-full border border-amber-200">
-                      Programme : {prog}
-                    </span>
-                  );
-                })()}
-              </div>
-              <button type="button" onClick={closeEditModal} className="text-xl text-gray-400 hover:text-gray-700" aria-label="Fermer">
-                ×
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 pb-4 space-y-4 custom-scrollbar">
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Joueur</label>
-                <p className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-semibold text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                  {getPlayerFullName(playerMap.get(editingPayment.playerId)!)}
-                </p>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Montant à régler (Solde)</label>
-                <p className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-bold text-gray-900 dark:bg-gray-800 dark:text-white">
-                  {(() => {
-                    const b = calculateBalance(editingPayment);
-                    if (b.balance <= 0) return formatClubCurrency(0, b.devise);
-                    
-                    const tauxEff = editTaux > 0 ? editTaux : (editingPayment.taux || 132);
-
-                    let balUSD = 0;
-                    let balHTG = 0;
-
-                    if (b.devise === "HTG") {
-                      balHTG = b.balance;
-                      balUSD = tauxEff > 0 ? b.balance / tauxEff : 0;
-                    } else {
-                      balUSD = b.balance;
-                      balHTG = tauxEff > 0 ? Math.round(b.balance * tauxEff) : 0;
-                    }
-
-                    const extraMonths = b.moisRestants !== undefined ? ` (${b.moisRestants} mois restants)` : "";
-
-                    if (editDevise === "HTG") {
-                      return `${balHTG.toLocaleString('fr-FR')} HTG (${formatClubCurrency(balUSD, "US")})${extraMonths}`;
-                    }
-                    return `${formatClubCurrency(balUSD, "US")}${balHTG > 0 ? ` (${balHTG.toLocaleString('fr-FR')} HTG)` : ""}${extraMonths}`;
-                  })()}
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Devise du versement</label>
-                  <select
-                    value={editDevise}
-                    onChange={(event) => setEditDevise(event.target.value as "US" | "HTG")}
-                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  >
-                    <option value="US">Dollar US ($)</option>
-                    <option value="HTG">Gourde HTG (Gdes)</option>
-                  </select>
-                </div>
-                {editDevise === "HTG" && (
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Taux de change (ex: 132)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={editTaux || ""}
-                      onChange={(event) => setEditTaux(event.target.value === "" ? 0 : parseFloat(event.target.value) || 0)}
-                      placeholder="Ex: 132"
-                      className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                    />
-                  </div>
-                )}
-              </div>
-              {editDevise === "HTG" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="new-payment-amount" className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Différence à ajouter (Gourdes)
-                    </label>
-                    <input
-                      id="new-payment-amount"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      value={newAmount === 0 ? "" : newAmount}
-                      onChange={(event) => setNewAmount(event.target.value === "" ? 0 : Number(event.target.value))}
-                      placeholder="Saisissez le montant..."
-                      className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Équivalent (Dollars USD $)
-                    </label>
-                    <div className="h-11 w-full rounded-lg border border-emerald-300 bg-emerald-50/60 px-3 flex items-center text-sm font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
-                      {(() => {
-                        const num = Number(newAmount) || 0;
-                        if (num <= 0 || editTaux <= 0) return "$0.00 USD";
-                        const valUS = num / editTaux;
-                        return `$${valUS.toFixed(2)} USD`;
-                      })()}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label htmlFor="new-payment-amount" className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Différence à ajouter (USD)
-                  </label>
-                  <input
-                    id="new-payment-amount"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={newAmount === 0 ? "" : newAmount}
-                    onChange={(event) => setNewAmount(event.target.value === "" ? 0 : Number(event.target.value))}
-                    placeholder="Saisissez le montant..."
-                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  />
-                </div>
-              )}
-              <div>
-                <label htmlFor="new-payment-date" className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Date du paiement</label>
-                <input id="new-payment-date" type="date" value={newPaymentDate} onChange={(event) => setNewPaymentDate(event.target.value)} className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white" />
-              </div>
-
-              {isMonthlyPlan && (
-                <div className="mt-1">
-                  <MonthSelector
-                    pastPaidMonths={editPastPaidMonths}
-                    selectedMonths={editSelectedMonths}
-                    onChange={(months) => {
-                      setEditSelectedMonths(months);
-                      setNombreDeMois(months.length);
-                    }}
-                    monthlyAmount={editingPayment.remarque?.toLowerCase().includes("2500") ? 2500 : (editingPayment.devise === "HTG" ? 0 : 155)}
-                    currency={editingPayment.devise === "HTG" ? "HTG" : "US"}
-                    taux={editTaux}
-                  />
-                </div>
-              )}
-
-              {(() => {
-                const existingPhotos = extractPhotoUrlsFromRemark(editingPayment.remarque);
-                if (existingPhotos.length === 0) return null;
-                return (
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-gray-500 dark:text-gray-400">Justificatif(s) déjà joint(s) :</label>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {existingPhotos.map((url, idx) => (
-                        <a key={idx} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-brand-600 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-brand-400">
-                          📎 Document #{idx + 1}
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-              
-              <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-800/40">
-                <div className="flex items-center justify-between mb-2">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
-                    Nouveau(x) justificatif(s) (Optionnel - JPG, PNG, PDF... max 10 Mo)
-                  </label>
-                  {paymentPhotoPreviews.length > 0 && (
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/20 dark:text-brand-400">
-                      {paymentPhotoPreviews.length} pièce{paymentPhotoPreviews.length > 1 ? "s" : ""}
-                    </span>
-                  )}
-                </div>
-                <input
-                  type="file"
-                  multiple
-                  accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
-                  onChange={handlePaymentPhotoChange}
-                  className="block w-full text-sm text-gray-600 file:mr-4 file:rounded-lg file:border-0 file:bg-brand-500 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-brand-600 cursor-pointer"
-                />
-                {paymentPhotoError && <p className="mt-2 text-sm text-red-600">{paymentPhotoError}</p>}
-                
-                {paymentPhotoPreviews.length > 0 && (
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {paymentPhotoPreviews.map((item, idx) => (
-                      <div key={idx} className="relative flex items-center gap-2.5 p-2 rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800">
-                        {item.isPdf ? (
-                          <div className="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg bg-red-50 text-red-600 border border-red-200 dark:bg-red-950/30 dark:border-red-900/40">
-                            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                            </svg>
-                          </div>
-                        ) : (
-                          <img src={item.url} alt={item.name} className="h-10 w-10 shrink-0 rounded-lg object-cover border border-gray-200 dark:border-gray-700" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-gray-900 dark:text-white truncate" title={item.name}>
-                            {item.name}
-                          </p>
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                            Pièce #{idx + 1}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePhoto(idx)}
-                          className="p-1 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-                          title="Supprimer cette pièce"
-                        >
-                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {editError && <p className="text-sm text-red-600">{editError}</p>}
-            </div>
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex justify-end gap-3 shrink-0">
-              <button type="button" onClick={closeEditModal} disabled={isSaving} className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 dark:border-gray-700 dark:text-gray-300">Annuler</button>
-              <button type="button" onClick={handleSaveEdit} disabled={isSaving} className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600 disabled:opacity-50">{isSaving ? "Enregistrement..." : "Enregistrer"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="mt-4 flex justify-end print:hidden">
         <Pagination
           currentPage={currentPageSafe}
@@ -3625,6 +3386,292 @@ function PaymentsPageContent() {
                 setProgCurrentPage(1);
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {editingPayment && (
+        <div
+          className="fixed inset-0 z-[999999] flex items-center justify-center bg-black/50 p-4 sm:p-6 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-payment-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeEditModal();
+          }}
+        >
+          <div className="w-full max-w-md max-h-[85vh] flex flex-col rounded-xl bg-white p-6 shadow-xl dark:bg-gray-900 my-auto">
+            <div className="mb-4 flex items-start justify-between gap-4 shrink-0 pb-3 border-b border-gray-100 dark:border-gray-800">
+              <div>
+                <h2 id="edit-payment-title" className="text-lg font-semibold text-gray-800 dark:text-white">
+                  {editingPayment.remarque?.includes("[PROGRAMME:")
+                    ? "Régler le solde du programme"
+                    : "Modifier le paiement / Solde"}
+                </h2>
+                <p className="mt-1 text-base font-bold text-brand-600 dark:text-brand-400">
+                  {getPlayerFullName(playerMap.get(editingPayment.playerId)!)}
+                </p>
+                {editingPayment.remarque?.includes("[PROGRAMME:") && (() => {
+                  const prog = getProgrammeNameFromRemark(editingPayment.remarque);
+                  return (
+                    <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 px-2 py-0.5 rounded-full border border-amber-200">
+                      Programme : {prog}
+                    </span>
+                  );
+                })()}
+              </div>
+              <button type="button" onClick={closeEditModal} className="text-xl text-gray-400 hover:text-gray-700" aria-label="Fermer">
+                ×
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 pb-4 space-y-4 custom-scrollbar">
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Joueur</label>
+                <p className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-semibold text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                  {getPlayerFullName(playerMap.get(editingPayment.playerId)!)}
+                </p>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Montant à régler (Solde)</label>
+                <p className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-bold text-gray-900 dark:bg-gray-800 dark:text-white">
+                  {(() => {
+                    const b = calculateBalance(editingPayment);
+                    if (b.balance <= 0) return formatClubCurrency(0, b.devise);
+                    
+                    const tauxEff = editTaux > 0 ? editTaux : (editingPayment.taux || 132);
+
+                    let balUSD = 0;
+                    let balHTG = 0;
+
+                    if (b.devise === "HTG") {
+                      balHTG = b.balance;
+                      balUSD = tauxEff > 0 ? b.balance / tauxEff : 0;
+                    } else {
+                      balUSD = b.balance;
+                      balHTG = tauxEff > 0 ? Math.round(b.balance * tauxEff) : 0;
+                    }
+
+                    const extraMonths = b.moisRestants !== undefined ? ` (${b.moisRestants} mois restants)` : "";
+
+                    if (editDevise === "HTG") {
+                      return `${balHTG.toLocaleString('fr-FR')} HTG (${formatClubCurrency(balUSD, "US")})${extraMonths}`;
+                    }
+                    return `${formatClubCurrency(balUSD, "US")}${balHTG > 0 ? ` (${balHTG.toLocaleString('fr-FR')} HTG)` : ""}${extraMonths}`;
+                  })()}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Devise du versement</label>
+                  <select
+                    value={editDevise}
+                    onChange={(event) => setEditDevise(event.target.value as "US" | "HTG")}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                  >
+                    <option value="US">Dollar US ($)</option>
+                    <option value="HTG">Gourde HTG (Gdes)</option>
+                  </select>
+                </div>
+                {editDevise === "HTG" && (
+                  <div>
+                    <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Taux de change (ex: 132)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={editTaux || ""}
+                      onChange={(event) => setEditTaux(event.target.value === "" ? 0 : parseFloat(event.target.value) || 0)}
+                      placeholder="Ex: 132"
+                      className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                    />
+                  </div>
+                )}
+              </div>
+              {editDevise === "HTG" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="new-payment-amount" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Différence à ajouter (Gourdes)
+                      </label>
+                      {(() => {
+                        const b = calculateBalance(editingPayment);
+                        const tauxEff = editTaux > 0 ? editTaux : (editingPayment.taux || 132);
+                        const soldeHTG = b.devise === "HTG" ? b.balance : (tauxEff > 0 ? Math.round(b.balance * tauxEff) : 0);
+                        if (soldeHTG <= 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setNewAmount(soldeHTG)}
+                            className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                            title="Remplir tout le solde restant dû"
+                          >
+                            Régler tout ({soldeHTG.toLocaleString()} Gdes)
+                          </button>
+                        );
+                      })()}
+                    </div>
+                    <input
+                      id="new-payment-amount"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={newAmount === 0 ? "" : newAmount}
+                      onChange={(event) => setNewAmount(event.target.value === "" ? 0 : Number(event.target.value))}
+                      placeholder="Saisissez le montant..."
+                      className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      Équivalent (Dollars USD $)
+                    </label>
+                    <div className="h-11 w-full rounded-lg border border-emerald-300 bg-emerald-50/60 px-3 flex items-center text-sm font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+                      {(() => {
+                        const num = Number(newAmount) || 0;
+                        if (num <= 0 || editTaux <= 0) return "$0.00 USD";
+                        const valUS = num / editTaux;
+                        return `$${valUS.toFixed(2)} USD`;
+                      })()}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label htmlFor="new-payment-amount" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      Différence à ajouter (USD)
+                    </label>
+                    {(() => {
+                      const b = calculateBalance(editingPayment);
+                      const tauxEff = editTaux > 0 ? editTaux : (editingPayment.taux || 132);
+                      const soldeUSD = b.devise === "HTG" ? (tauxEff > 0 ? Number((b.balance / tauxEff).toFixed(2)) : 0) : Number(b.balance.toFixed(2));
+                      if (soldeUSD <= 0) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setNewAmount(soldeUSD)}
+                          className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                          title="Remplir tout le solde restant dû"
+                        >
+                          Régler tout (${soldeUSD.toFixed(2)})
+                        </button>
+                      );
+                    })()}
+                  </div>
+                  <input
+                    id="new-payment-amount"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={newAmount === 0 ? "" : newAmount}
+                    onChange={(event) => setNewAmount(event.target.value === "" ? 0 : Number(event.target.value))}
+                    placeholder="Saisissez le montant..."
+                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                  />
+                </div>
+              )}
+              <div>
+                <label htmlFor="new-payment-date" className="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300">Date du paiement</label>
+                <input id="new-payment-date" type="date" value={newPaymentDate} onChange={(event) => setNewPaymentDate(event.target.value)} className="h-11 w-full rounded-lg border border-gray-300 px-3 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white" />
+              </div>
+
+              {isMonthlyPlan && (
+                <div className="mt-1">
+                  <MonthSelector
+                    pastPaidMonths={editPastPaidMonths}
+                    selectedMonths={editSelectedMonths}
+                    onChange={(months) => {
+                      setEditSelectedMonths(months);
+                      setNombreDeMois(months.length);
+                    }}
+                    monthlyAmount={editingPayment.remarque?.toLowerCase().includes("2500") ? 2500 : (editingPayment.devise === "HTG" ? 0 : 155)}
+                    currency={editingPayment.devise === "HTG" ? "HTG" : "US"}
+                    taux={editTaux}
+                  />
+                </div>
+              )}
+
+              {(() => {
+                const existingPhotos = extractPhotoUrlsFromRemark(editingPayment.remarque);
+                if (existingPhotos.length === 0) return null;
+                return (
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-gray-500 dark:text-gray-400">Justificatif(s) déjà joint(s) :</label>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {existingPhotos.map((url, idx) => (
+                        <a key={idx} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-brand-600 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-brand-400">
+                          📎 Document #{idx + 1}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+              
+              <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-800/40">
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
+                    Nouveau(x) justificatif(s) (Optionnel - JPG, PNG, PDF... max 10 Mo)
+                  </label>
+                  {paymentPhotoPreviews.length > 0 && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/20 dark:text-brand-400">
+                      {paymentPhotoPreviews.length} pièce{paymentPhotoPreviews.length > 1 ? "s" : ""}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
+                  onChange={handlePaymentPhotoChange}
+                  className="block w-full text-sm text-gray-600 file:mr-4 file:rounded-lg file:border-0 file:bg-brand-500 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-brand-600 cursor-pointer"
+                />
+                {paymentPhotoError && <p className="mt-2 text-sm text-red-600">{paymentPhotoError}</p>}
+                
+                {paymentPhotoPreviews.length > 0 && (
+                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {paymentPhotoPreviews.map((item, idx) => (
+                      <div key={idx} className="relative flex items-center gap-2.5 p-2 rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800">
+                        {item.isPdf ? (
+                          <div className="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg bg-red-50 text-red-600 border border-red-200 dark:bg-red-950/30 dark:border-red-900/40">
+                            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                            </svg>
+                          </div>
+                        ) : (
+                          <img src={item.url} alt={item.name} className="h-10 w-10 shrink-0 rounded-lg object-cover border border-gray-200 dark:border-gray-700" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-gray-900 dark:text-white truncate" title={item.name}>
+                            {item.name}
+                          </p>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                            Pièce #{idx + 1}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePhoto(idx)}
+                          className="p-1 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
+                          title="Supprimer cette pièce"
+                        >
+                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {editError && <p className="text-sm text-red-600">{editError}</p>}
+            </div>
+            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex justify-end gap-3 shrink-0">
+              <button type="button" onClick={closeEditModal} disabled={isSaving} className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 dark:border-gray-700 dark:text-gray-300">Annuler</button>
+              <button type="button" onClick={handleSaveEdit} disabled={isSaving} className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600 disabled:opacity-50">{isSaving ? "Enregistrement..." : "Enregistrer"}</button>
+            </div>
           </div>
         </div>
       )}

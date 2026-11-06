@@ -361,8 +361,8 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
 
   const handleSubmit = async () => {
     const playerStatusLower = (selectedPlayer?.statutJoueur || "").toLowerCase();
-    const isBoursierPlayer = !!(selectedPlayer && playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi"));
-    const isDemiBoursierPlayer = !!(selectedPlayer && playerStatusLower.includes("demi"));
+    const isBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi"));
+    const isDemiBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && playerStatusLower.includes("demi"));
     const isDemiBoursier2500Player = !!(isDemiBoursierPlayer && (playerStatusLower.includes("2500") || playerStatusLower.includes("2 500")));
 
     if (!playerId || !periode) {
@@ -701,7 +701,12 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
     if (selectedProgrammeNom) {
       const rawProgSum = selectedPricingItems.reduce((sum, item) => sum + item.montant, 0);
       const extraRabaisDecimal = Math.max(0, Math.min(100, rabaisPercent || 0)) / 100;
-      return Math.max(0, rawProgSum - (rawProgSum * extraRabaisDecimal));
+      const discountedProgSum = Math.max(0, rawProgSum - (rawProgSum * extraRabaisDecimal));
+      if (discountedProgSum > 0) return discountedProgSum;
+      if (isUserEditedMontantDu && montantDuManuel !== "" && Number(montantDuManuel) > 0) {
+        return (devise === "HTG" && taux > 0) ? Number(montantDuManuel) / taux : Number(montantDuManuel);
+      }
+      return 0;
     }
 
     const isDemi = (selectedPlayer?.statutJoueur || "").toLowerCase().includes("demi");
@@ -751,7 +756,7 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
     const adhesionAfterExtraRabais = Math.max(0, adhesionBase - extraRabaisAmount);
 
     return adhesionAfterExtraRabais + nonAdhesionSum;
-  }, [selectedProgrammeNom, selectedPlayer, nombreDeMois, selectedPricingItems, selectedPlan, selectedPlanData, isTiToro, selectedAdhesionItem, rabaisPercent]);
+  }, [selectedProgrammeNom, selectedPlayer, nombreDeMois, selectedPricingItems, selectedPlan, selectedPlanData, isTiToro, selectedAdhesionItem, rabaisPercent, isUserEditedMontantDu, montantDuManuel, devise, taux]);
 
   // Filter past payments for selected player (isolating special program vs season)
   const playerPastPayments = useMemo(() => {
@@ -760,9 +765,10 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
       (p: any) => String(p.etudiantId) === String(playerId) || String(p.etudiant_id) === String(playerId) || String(p.playerId) === String(playerId)
     );
     if (selectedProgrammeNom) {
-      return playerAll.filter((p: any) => (p.remarque || "").includes(`[PROGRAMME:${selectedProgrammeNom}]`));
+      const cleanProg = selectedProgrammeNom.trim().toLowerCase();
+      return playerAll.filter((p: any) => (p.remarque || "").toLowerCase().includes(`[programme:${cleanProg}]`));
     }
-    return playerAll.filter((p: any) => !(p.remarque || "").includes("[PROGRAMME:"));
+    return playerAll.filter((p: any) => !(p.remarque || "").toLowerCase().includes("[programme:"));
   }, [payments, playerId, selectedProgrammeNom]);
 
   // Détection d'un rabais accordé antérieurement au joueur
@@ -828,14 +834,16 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
   const discountedDue = baseTotalDue; // rétrocompatibilité interne
 
   const isBoursier = useMemo(() => {
+    if (selectedProgrammeNom) return false;
     const s = (selectedPlayer?.statutJoueur || "").toLowerCase();
     return s.includes("bourse") && !s.includes("demi");
-  }, [selectedPlayer]);
+  }, [selectedPlayer, selectedProgrammeNom]);
 
   const isDemiBoursier = useMemo(() => {
+    if (selectedProgrammeNom) return false;
     const s = (selectedPlayer?.statutJoueur || "").toLowerCase();
     return s.includes("demi");
-  }, [selectedPlayer]);
+  }, [selectedPlayer, selectedProgrammeNom]);
 
   // Extraction des mois déjà payés par le joueur dans ses paiements passés
   const pastPaidMonthNames = useMemo<string[]>(() => {
@@ -930,7 +938,7 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
     ? remainingMonthsSeason * 2500
     : (taux > 0 ? Math.round(demiRemainingSeasonBalanceUSD * taux) : 0);
 
-  const hasPricingItems = selectedPricingItems.length > 0 || !!selectedPlan || isDemiBoursier || isBoursier;
+  const hasPricingItems = selectedPricingItems.length > 0 || !!selectedPlan || isDemiBoursier || isBoursier || (!!selectedProgrammeNom && ((montantDuManuel !== "" && Number(montantDuManuel) > 0) || (montantDonne !== "" && Number(montantDonne) > 0)));
 
   // Réinitialiser le verrou si la devise, le taux, ou le solde change
   useEffect(() => {
@@ -1622,20 +1630,27 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
                           Montant Versé Aujourd'hui (Gourdes)
                         </label>
-                        {currentSoldeDueUSD > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const fullSolde = taux > 0 ? Math.round(currentSoldeDueUSD * taux) : 0;
-                              setMontantDonne(fullSolde);
-                              setIsUserEditedMontantDonne(true);
-                            }}
-                            className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
-                            title="Remplir le solde restant dû"
-                          >
-                            Régler le solde ({taux > 0 ? `${Math.round(currentSoldeDueUSD * taux).toLocaleString()} Gdes` : `$${currentSoldeDueUSD.toFixed(2)}`})
-                          </button>
-                        )}
+                        {(() => {
+                          const soldeHTG = (taux > 0 && currentSoldeDueUSD > 0)
+                            ? Math.round(currentSoldeDueUSD * taux)
+                            : (montantDuManuel !== "" && Number(montantDuManuel) > 0 && devise === "HTG"
+                                ? Number(montantDuManuel)
+                                : 0);
+                          if (soldeHTG <= 0) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMontantDonne(soldeHTG);
+                                setIsUserEditedMontantDonne(true);
+                              }}
+                              className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                              title="Remplir le solde restant dû"
+                            >
+                              Régler le solde ({soldeHTG.toLocaleString()} Gdes)
+                            </button>
+                          );
+                        })()}
                       </div>
                       <input
                         type="number"
@@ -1672,20 +1687,27 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
                       <label className="block text-sm font-medium text-gray-700 dark:text-gray-400">
                         Montant Versé Aujourd'hui (USD)
                       </label>
-                      {currentSoldeDueUSD > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const fullSolde = Number(currentSoldeDueUSD.toFixed(2));
-                            setMontantDonne(fullSolde);
-                            setIsUserEditedMontantDonne(true);
-                          }}
-                          className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
-                          title="Remplir le solde restant dû"
-                        >
-                          Régler le solde (${currentSoldeDueUSD.toFixed(2)})
-                        </button>
-                      )}
+                      {(() => {
+                        const soldeUSD = currentSoldeDueUSD > 0
+                          ? Number(currentSoldeDueUSD.toFixed(2))
+                          : (montantDuManuel !== "" && Number(montantDuManuel) > 0 && devise === "US"
+                              ? Number(montantDuManuel)
+                              : 0);
+                        if (soldeUSD <= 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMontantDonne(soldeUSD);
+                              setIsUserEditedMontantDonne(true);
+                            }}
+                            className="text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 underline cursor-pointer"
+                            title="Remplir le solde restant dû"
+                          >
+                            Régler le solde (${soldeUSD.toFixed(2)})
+                          </button>
+                        );
+                      })()}
                     </div>
                     <input
                       type="number"

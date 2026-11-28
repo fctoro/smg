@@ -446,7 +446,7 @@ function PaymentsPageContent() {
         initialSolde = b.devise === "HTG" ? (tauxEff > 0 ? Number((b.balance / tauxEff).toFixed(2)) : 0) : Number(b.balance.toFixed(2));
       }
     }
-    setNewAmount(initialSolde > 0 ? initialSolde : "");
+    setNewAmount(Number(initialSolde) > 0 ? initialSolde : "");
     setNewPaymentDate(new Date().toISOString().split("T")[0]);
     setEditDevise(targetDevise);
     setEditTaux(payment.taux || 0);

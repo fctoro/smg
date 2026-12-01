@@ -23,6 +23,7 @@ import { PaymentAddModal } from "@/components/club/modals/PaymentAddModal";
 import { ToastNotification } from "@/components/ui/toast/ToastNotification";
 import { Player } from "@/types/club";
 import { supabase } from "@/lib/supabaseClient";
+import { cleanCommentIdentifie, parsePiedDominant } from "@/lib/club/player-form";
 
 function PlayersPageContent() {
   const router = useRouter();
@@ -88,20 +89,20 @@ function PlayersPageContent() {
             const message = await fetchSiteMessageById(demandeId);
             if (message && message.metadata) {
               const meta = message.metadata;
-              if (!updatedPlayer.telephone && (meta.guardian_phone || message.contact_telephone)) {
-                updatedPlayer.telephone = meta.guardian_phone || message.contact_telephone;
+              if (!updatedPlayer.telephone && (meta.guardian_phone || meta.parent_telephone || (meta.telephone && meta.telephone !== "N/A" ? meta.telephone : "") || message.contact_telephone)) {
+                updatedPlayer.telephone = meta.guardian_phone || meta.parent_telephone || (meta.telephone && meta.telephone !== "N/A" ? meta.telephone : "") || message.contact_telephone;
                 fieldsToHighlight.push("telephone");
               }
-              if (!updatedPlayer.email && (meta.guardian_email || message.contact_email)) {
-                updatedPlayer.email = meta.guardian_email || message.contact_email;
+              if (!updatedPlayer.email && (meta.guardian_email || meta.parent_email || meta.email || message.contact_email)) {
+                updatedPlayer.email = meta.guardian_email || meta.parent_email || meta.email || message.contact_email;
                 fieldsToHighlight.push("email");
               }
-              if (!updatedPlayer.adresse && (meta.child_address || meta.guardian_address)) {
-                updatedPlayer.adresse = meta.child_address || meta.guardian_address;
+              if (!updatedPlayer.adresse && (meta.child_address || meta.guardian_address || meta.zone_residence || meta.adresse)) {
+                updatedPlayer.adresse = meta.child_address || meta.guardian_address || meta.zone_residence || meta.adresse;
                 fieldsToHighlight.push("adresse");
               }
-              if (!updatedPlayer.dateNaissance && (meta.child_birth_date || meta.child_dob)) {
-                updatedPlayer.dateNaissance = meta.child_birth_date || meta.child_dob;
+              if (!updatedPlayer.dateNaissance && (meta.child_birth_date || meta.child_dob || meta.date_naissance)) {
+                updatedPlayer.dateNaissance = meta.child_birth_date || meta.child_dob || meta.date_naissance;
                 fieldsToHighlight.push("dateNaissance");
               }
               if (!updatedPlayer.ecole && (meta.child_school || meta.school || meta.ecole || meta.etablissement || meta.ecole_frequentee)) {
@@ -115,6 +116,30 @@ function PlayersPageContent() {
               if (!updatedPlayer.parentLien && (meta.guardian_relation || meta.guardian_link || meta.relationship || meta.parent_lien || meta.lien_parente || meta.lien_parent || meta.lien || meta.relation)) {
                 updatedPlayer.parentLien = meta.guardian_relation || meta.guardian_link || meta.relationship || meta.parent_lien || meta.lien_parente || meta.lien_parent || meta.lien || meta.relation;
                 fieldsToHighlight.push("parentLien");
+              }
+              if (!updatedPlayer.experienceSoccer && (meta.experience_competitive || meta.experience)) {
+                updatedPlayer.experienceSoccer = meta.experience_competitive || meta.experience;
+                fieldsToHighlight.push("experienceSoccer");
+              }
+              if (!updatedPlayer.photoIdentiteUrl && meta.photo_recente_url) {
+                updatedPlayer.photoIdentiteUrl = meta.photo_recente_url;
+                fieldsToHighlight.push("photoIdentiteUrl");
+              }
+              if (!updatedPlayer.acteNaissanceUrl && meta.acte_naissance_url) {
+                updatedPlayer.acteNaissanceUrl = meta.acte_naissance_url;
+                fieldsToHighlight.push("acteNaissanceUrl");
+              }
+              if (!updatedPlayer.carteIdentiteParentUrl && meta.piece_identite_parent_url) {
+                updatedPlayer.carteIdentiteParentUrl = meta.piece_identite_parent_url;
+                fieldsToHighlight.push("carteIdentiteParentUrl");
+              }
+              if (!updatedPlayer.fiche9eUrl && meta.fiche_9e_url) {
+                updatedPlayer.fiche9eUrl = meta.fiche_9e_url;
+                fieldsToHighlight.push("fiche9eUrl");
+              }
+              if (!updatedPlayer.carnetVaccinationUrl && meta.carnet_vaccination_url) {
+                updatedPlayer.carnetVaccinationUrl = meta.carnet_vaccination_url;
+                fieldsToHighlight.push("carnetVaccinationUrl");
               }
               if (!updatedPlayer.planPaiement && (meta.payment_plan || meta.plan_paiement || meta.planPaiement)) {
                 const planVal = String(meta.payment_plan || meta.plan_paiement || meta.planPaiement).toLowerCase();
@@ -493,7 +518,9 @@ function PlayersPageContent() {
         highlightFields={highlightFields}
         demandeId={searchParams.get("demandeId")}
         siteMessageId={searchParams.get("siteMessageId")}
-        commentIdentifie={searchParams.get("commentIdentifie")}
+        commentIdentifie={cleanCommentIdentifie(searchParams.get("commentIdentifie"))}
+        piedDominant={parsePiedDominant(searchParams.get("piedDominant")).pied || searchParams.get("piedDominant")}
+        clubActuel={searchParams.get("clubActuel")}
       />
       <PlayerAddModal
         isOpen={isAddModalOpen}

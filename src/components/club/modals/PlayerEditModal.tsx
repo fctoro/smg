@@ -3,7 +3,7 @@ import { Modal } from "@/components/ui/modal";
 import PlayerForm from "@/components/club/forms/PlayerForm";
 import { Player, PlayerFormValues } from "@/types/club";
 import { useClubData } from "@/context/ClubDataContext";
-import { normalizePlayerFormValues, toPlayerFormValues } from "@/lib/club/player-form";
+import { normalizePlayerFormValues, toPlayerFormValues, cleanCommentIdentifie, parsePiedDominant } from "@/lib/club/player-form";
 import { DEFAULT_CATEGORIES } from "@/config/dashboard.config";
 import { updatePlayerInSupabase } from "@/lib/club/supabase-crud";
 import { supabase } from "@/lib/supabaseClient";
@@ -100,10 +100,14 @@ export const PlayerEditModal: React.FC<PlayerEditModalProps> = ({
       sessionStorage.removeItem(`draft_${player.id}`);
       
       try {
-        if (siteMessageId) {
+        if (demandeId) {
+          await updateMessageStatus(
+            demandeId,
+            "inscrit",
+            siteMessageId ? { site_message_id: siteMessageId } : undefined,
+          );
+        } else if (siteMessageId) {
           await updateMessageStatus(siteMessageId, "inscrit");
-        } else if (demandeId) {
-          await updateMessageStatus(demandeId, "inscrit");
         }
       } catch (e) {}
       
@@ -149,8 +153,10 @@ export const PlayerEditModal: React.FC<PlayerEditModalProps> = ({
           <PlayerForm
             initialValues={{
               ...toPlayerFormValues(player),
-              ...(commentIdentifie ? { commentIdentifie } : {}),
-              ...(piedDominant ? { piedDominant } : {}),
+              ...(cleanCommentIdentifie(commentIdentifie) ? { commentIdentifie: cleanCommentIdentifie(commentIdentifie) } : {}),
+              ...(parsePiedDominant(piedDominant).pied ? { piedDominant: parsePiedDominant(piedDominant).pied } : {}),
+              ...(parsePiedDominant(piedDominant).postePrincipal ? { postePrincipal: parsePiedDominant(piedDominant).postePrincipal } : {}),
+              ...(parsePiedDominant(piedDominant).posteSecondaire ? { posteSecondaire: parsePiedDominant(piedDominant).posteSecondaire } : {}),
               ...(clubActuel ? { clubActuel } : {})
             }}
             onSubmit={handleSubmit}

@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@supabase/supabase-js";
+import { extractVarcharLimit, sanitizePayloadForVarcharLimit } from "@/lib/club/player-form";
 
 const supabaseAdmin: any = process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
   ? createClient(
@@ -69,6 +70,14 @@ export async function insertPlayerAdmin(insertPayload: any) {
     if (error && (error.code === "23505" || error.message?.includes("PK_tblEtudiant") || error.message?.includes("duplicate key"))) {
       const freshMax = await calculateMaxId();
       insertPayload.EtudiantID = Math.max(Number(insertPayload.EtudiantID) + 1, freshMax + 1);
+    } else if (error && extractVarcharLimit(error) !== null) {
+      const limit = extractVarcharLimit(error)!;
+      const { nextPayload, changed } = sanitizePayloadForVarcharLimit(insertPayload, limit);
+      if (changed) {
+        insertPayload = nextPayload;
+      } else {
+        break;
+      }
     } else {
       // Non-duplicate error, break immediately
       break;
@@ -132,8 +141,21 @@ export async function updatePlayerAdmin(etudiantId: number | string | (number | 
   let { data, error } = await runUpdate(payload);
   if (!error) return { success: true, data };
 
-  // Attempt 2: Toggle EstAlumni representation if present
-  if ("EstAlumni" in payload) {
+  // Attempt 1b: Handle PostgreSQL VARCHAR length overflow (22001) without dropping existing data
+  let varcharRetries = 0;
+  while (error && varcharRetries < 3 && extractVarcharLimit(error) !== null) {
+    varcharRetries++;
+    const limit = extractVarcharLimit(error)!;
+    const { nextPayload, changed } = sanitizePayloadForVarcharLimit(payload, limit);
+    if (!changed) break;
+    payload = nextPayload;
+    const retryVarchar = await runUpdate(payload);
+    if (!retryVarchar.error) return { success: true, data: retryVarchar.data };
+    error = retryVarchar.error;
+  }
+
+  // Attempt 2: Toggle EstAlumni representation only if not a varchar length error
+  if (error && "EstAlumni" in payload && (error.code === "22P02" || error.code === "42804" || error.message?.toLowerCase().includes("boolean") || error.message?.toLowerCase().includes("estalumni"))) {
     payload.EstAlumni = typeof payload.EstAlumni === "boolean" 
       ? (payload.EstAlumni ? 1 : 0) 
       : (payload.EstAlumni === 1);

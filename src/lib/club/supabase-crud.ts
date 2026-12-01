@@ -1,6 +1,7 @@
 import { supabase } from "@/lib/supabaseClient";
 import { Player, Employee } from "@/types/club";
 import { createClient } from "@supabase/supabase-js";
+import { buildInfo1String, extractVarcharLimit, sanitizePayloadForVarcharLimit } from "@/lib/club/player-form";
 
 const supabaseAdmin: any = process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
   ? createClient(
@@ -121,14 +122,18 @@ export const updatePlayerInSupabase = async (playerId: string, data: Partial<Pla
   if ((data as any).numerosPreferes !== undefined) updatePayload.NumerosPreferes = (data as any).numerosPreferes;
   if ((data as any).ecole !== undefined) updatePayload.Ecole = (data as any).ecole;
 
-  if ((data as any).commentIdentifie !== undefined || (data as any).piedDominant !== undefined || (data as any).postePrincipal !== undefined || (data as any).posteSecondaire !== undefined || (data as any).clubActuel !== undefined) {
-    const existingInfo1 = (data as any).sourceDetection ? "SOURCE:DETECTION" : "";
-    updatePayload.Info1 = existingInfo1 + 
-      ((data as any).commentIdentifie ? `|IDENTIFIE:${(data as any).commentIdentifie}` : "") +
-      ((data as any).piedDominant ? `|PIED:${(data as any).piedDominant}` : "") +
-      ((data as any).postePrincipal ? `|POSTE_P:${(data as any).postePrincipal}` : "") +
-      ((data as any).posteSecondaire ? `|POSTE_S:${(data as any).posteSecondaire}` : "") +
-      ((data as any).clubActuel ? `|CLUB:${(data as any).clubActuel}` : "");
+  if ((data as any).sourceDetection !== undefined || (data as any).commentIdentifie !== undefined || (data as any).piedDominant !== undefined || (data as any).postePrincipal !== undefined || (data as any).posteSecondaire !== undefined || (data as any).clubActuel !== undefined) {
+    const builtInfo1 = buildInfo1String({
+      sourceDetection: (data as any).sourceDetection,
+      commentIdentifie: (data as any).commentIdentifie,
+      piedDominant: (data as any).piedDominant,
+      postePrincipal: (data as any).postePrincipal,
+      posteSecondaire: (data as any).posteSecondaire,
+      clubActuel: (data as any).clubActuel,
+    });
+    if (builtInfo1) {
+      updatePayload.Info1 = builtInfo1;
+    }
   }
 
   if (data.parentNomPrenom !== undefined) {
@@ -261,22 +266,43 @@ export const updatePlayerInSupabase = async (playerId: string, data: Partial<Pla
   if (!result.success) {
     console.warn("Mise à jour via server action échouée, tentative fallback client :", result.error);
     if (supabase) {
+      let fallbackPayload = { ...updatePayload };
       let clientSuccess = false;
-      for (const id of targetIds) {
-        const numId = Number(String(id).replace(/\D/g, ""));
-        const { error: clientError } = await supabase
-          .from("tblEtudiants")
-          .update(updatePayload)
-          .eq("EtudiantID", !isNaN(numId) && numId > 0 ? numId : id);
+      let lastClientError: any = null;
 
-        if (!clientError) {
-          clientSuccess = true;
-        } else {
-          console.error(`Erreur fallback client Supabase pour ${id}:`, clientError);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let needsRetry = false;
+        clientSuccess = false;
+
+        for (const id of targetIds) {
+          const numId = Number(String(id).replace(/\D/g, ""));
+          const { error: clientError } = await supabase
+            .from("tblEtudiants")
+            .update(fallbackPayload)
+            .eq("EtudiantID", !isNaN(numId) && numId > 0 ? numId : id);
+
+          if (!clientError) {
+            clientSuccess = true;
+          } else {
+            lastClientError = clientError;
+            const limit = extractVarcharLimit(clientError);
+            if (limit !== null) {
+              const { nextPayload, changed } = sanitizePayloadForVarcharLimit(fallbackPayload, limit);
+              if (changed) {
+                fallbackPayload = nextPayload;
+                needsRetry = true;
+                break;
+              }
+            }
+            console.error(`Erreur fallback client Supabase pour ${id}:`, clientError);
+          }
         }
+
+        if (!needsRetry) break;
       }
+
       if (!clientSuccess) {
-        throw new Error(result.error || "Erreur de mise à jour dans la base de données.");
+        throw new Error(lastClientError?.message || result.error || "Erreur de mise à jour dans la base de données.");
       }
     } else {
       throw new Error(result.error || "Erreur de mise à jour dans la base de données.");
@@ -414,15 +440,14 @@ export const addPlayerToSupabase = async (data: Omit<Player & { photoIdentiteUrl
     CarteIdentiteParentUrl: carteIdentiteParentUrl || null,
     Info2: fiche9eUrl || null,
     Info3: carnetVaccinationUrl || null,
-    Info1: (() => {
-      const raw = ((data as any).sourceDetection ? "SOURCE:DETECTION" : "") + 
-                  ((data as any).commentIdentifie ? `|IDENTIFIE:${(data as any).commentIdentifie}` : "") +
-                  ((data as any).piedDominant ? `|PIED:${(data as any).piedDominant}` : "") +
-                  ((data as any).postePrincipal ? `|POSTE_P:${(data as any).postePrincipal}` : "") +
-                  ((data as any).posteSecondaire ? `|POSTE_S:${(data as any).posteSecondaire}` : "") +
-                  ((data as any).clubActuel ? `|CLUB:${(data as any).clubActuel}` : "");
-      return raw ? raw.substring(0, 50) : null;
-    })(),
+    Info1: buildInfo1String({
+      sourceDetection: (data as any).sourceDetection,
+      commentIdentifie: (data as any).commentIdentifie,
+      piedDominant: (data as any).piedDominant,
+      postePrincipal: (data as any).postePrincipal,
+      posteSecondaire: (data as any).posteSecondaire,
+      clubActuel: (data as any).clubActuel,
+    }),
   };
 
   // Strip any residual base64 strings from insertPayload before sending to server action

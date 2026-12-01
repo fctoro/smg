@@ -2,6 +2,7 @@
 
 import { getSeasonCode, generatePlayerMatricule, getCurrentSeason } from "@/lib/club/season";
 import { getCategoryFromBirthDate } from "@/lib/club/metrics";
+import { cleanCommentIdentifie } from "@/lib/club/player-form";
 
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback } from "react";
 import {
@@ -691,7 +692,7 @@ export const ClubDataProvider = ({ children }: { children: React.ReactNode }) =>
               commentIdentifie: (() => {
                 const info1 = findVal(g => g.Info1) || "";
                 const match = String(info1).match(/IDENTIFIE:([^|]+)/);
-                return match ? match[1].trim() : "";
+                return match ? cleanCommentIdentifie(match[1]) : "";
               })(),
               piedDominant: (() => {
                 const info1 = findVal(g => g.Info1) || "";

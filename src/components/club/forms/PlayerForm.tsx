@@ -480,12 +480,10 @@ export default function PlayerForm({
             <input value={formValues.adresse} onChange={(e) => updateField("adresse", e.target.value)} placeholder="Rue, Quartier, Ville" className={inputClassName} />
           </div>
 
-          {!formValues.sourceDetection && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">École fréquentée</label>
-              <input value={formValues.ecole} onChange={(e) => updateField("ecole", e.target.value)} placeholder="Nom de l'établissement" className={inputClassName} />
-            </div>
-          )}
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">École fréquentée</label>
+            <input value={formValues.ecole} onChange={(e) => updateField("ecole", e.target.value)} placeholder="Nom de l'établissement" className={inputClassName} />
+          </div>
 
           {/* DETECTION ONLY FIELDS */}
           {formValues.sourceDetection && (

@@ -7,7 +7,7 @@ import PageBreadcrumb from "@/components/common/PageBreadCrumb";
 import PlayerForm from "@/components/club/forms/PlayerForm";
 import { useClubData } from "@/context/ClubDataContext";
 import { PlayerFormValues } from "@/types/club";
-import { createPlayerFromForm } from "@/lib/club/player-form";
+import { createPlayerFromForm, cleanCommentIdentifie, parsePiedDominant } from "@/lib/club/player-form";
 import { DEFAULT_CATEGORIES } from "@/config/dashboard.config";
 import { addPlayerToSupabase } from "@/lib/club/supabase-crud";
 import { syncPlayerProgrammes } from "@/lib/club/programmes";
@@ -91,17 +91,10 @@ function NewPlayerFormContent() {
               }
 
               // Parse pied_dominant which may be a JSON string containing positions
-              let piedDominantVal = det.pied_dominant || "";
-              let postePrincipalVal = "";
-              let posteSecondaireVal = "";
-              if (piedDominantVal.startsWith("{")) {
-                try {
-                  const parsed = JSON.parse(piedDominantVal);
-                  piedDominantVal = parsed.pied || "";
-                  postePrincipalVal = parsed.poste_principal || "";
-                  posteSecondaireVal = parsed.poste_secondaire || "";
-                } catch (e) { /* keep raw value */ }
-              }
+              const parsedPied = parsePiedDominant(det.pied_dominant);
+              const piedDominantVal = parsedPied.pied;
+              const postePrincipalVal = parsedPied.postePrincipal;
+              const posteSecondaireVal = parsedPied.posteSecondaire;
 
               prefill = {
                 nom: parsedNom,
@@ -126,6 +119,8 @@ function NewPlayerFormContent() {
                 carteIdentiteParentUrl: det.piece_identite_parent_url || "",
                 fiche9eUrl: det.fiche_9e_url || "",
                 carnetVaccinationUrl: det.carnet_vaccination_url || "",
+                commentIdentifie: cleanCommentIdentifie(det.comment_identifie),
+                clubActuel: det.club_actuel || "",
                 piedDominant: piedDominantVal,
                 postePrincipal: postePrincipalVal,
                 posteSecondaire: posteSecondaireVal,
@@ -297,8 +292,13 @@ function NewPlayerFormContent() {
 
           if (statutJoueur) prefill.statutJoueur = statutJoueur;
           if (sourceDetection) prefill.sourceDetection = true;
-          if (commentIdentifie) prefill.commentIdentifie = commentIdentifie;
-          if (piedDominant) prefill.piedDominant = piedDominant;
+          if (commentIdentifie) prefill.commentIdentifie = cleanCommentIdentifie(commentIdentifie);
+          if (piedDominant) {
+            const parsedPiedParam = parsePiedDominant(piedDominant);
+            if (parsedPiedParam.pied) prefill.piedDominant = parsedPiedParam.pied;
+            if (parsedPiedParam.postePrincipal) prefill.postePrincipal = parsedPiedParam.postePrincipal;
+            if (parsedPiedParam.posteSecondaire) prefill.posteSecondaire = parsedPiedParam.posteSecondaire;
+          }
           if (clubActuel) prefill.clubActuel = clubActuel;
           if (ecoleParam) prefill.ecole = ecoleParam;
 

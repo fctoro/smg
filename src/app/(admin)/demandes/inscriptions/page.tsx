@@ -15,6 +15,7 @@ import { fetchDocumentsForMessage, uploadDetectionDocument } from "@/lib/club/su
 import { getSiteStatus, updateSiteStatus } from "@/app/actions/club";
 import { ToastNotification } from "@/components/ui/toast/ToastNotification";
 import { supabase } from "@/lib/supabaseClient";
+import { cleanCommentIdentifie, parsePiedDominant } from "@/lib/club/player-form";
 
 // Placeholder icon for document
 const DocumentIcon = () => (
@@ -1414,10 +1415,12 @@ export default function BoiteDeReception() {
                           params.set("siteMessageId", selectedMessage.metadata.site_message_id);
                         }
                         if (selectedMessage.metadata?.comment_identifie) {
-                          params.set("commentIdentifie", selectedMessage.metadata.comment_identifie);
+                          const cleanedIdentifie = cleanCommentIdentifie(selectedMessage.metadata.comment_identifie);
+                          if (cleanedIdentifie) params.set("commentIdentifie", cleanedIdentifie);
                         }
                         if (selectedMessage.metadata?.pied_dominant) {
-                          params.set("piedDominant", selectedMessage.metadata.pied_dominant);
+                          const parsedPied = parsePiedDominant(selectedMessage.metadata.pied_dominant);
+                          if (parsedPied.pied) params.set("piedDominant", parsedPied.pied);
                         }
                         if (selectedMessage.metadata?.club_actuel) {
                           params.set("clubActuel", selectedMessage.metadata.club_actuel);

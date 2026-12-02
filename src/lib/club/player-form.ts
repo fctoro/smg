@@ -31,10 +31,10 @@ export const normalizePlayerFormValues = (
   programme: values.programme === "tiToro" ? "Ti Toro" : values.programme === "fcToro" ? "FC Toro" : (values.programme || "FC Toro"),
   ecole: values.ecole || "",
   experienceSoccer: values.experienceSoccer || "",
-  commentIdentifie: values.commentIdentifie || "",
-  piedDominant: values.piedDominant || "",
-  postePrincipal: values.postePrincipal || "",
-  posteSecondaire: values.posteSecondaire || "",
+  commentIdentifie: cleanCommentIdentifie(values.commentIdentifie),
+  piedDominant: parsePiedDominant(values.piedDominant).pied,
+  postePrincipal: values.postePrincipal || parsePiedDominant(values.piedDominant).postePrincipal || "",
+  posteSecondaire: values.posteSecondaire || parsePiedDominant(values.piedDominant).posteSecondaire || "",
   clubActuel: values.clubActuel || "",
 
   parentNomPrenom: values.parentNomPrenom || "",
@@ -138,4 +138,147 @@ export const createPlayerFromForm = (
     dateInscription,
     dernierPaiement: "",
   };
+};
+
+export const cleanCommentIdentifie = (raw: unknown): string => {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item ?? "").trim()).filter(Boolean).join(", ");
+  }
+  const str = String(raw).trim();
+  if (!str) return "";
+  if (str.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => String(item ?? "").trim()).filter(Boolean).join(", ");
+      }
+    } catch {
+      // Fallback: strip outer brackets and quotes if malformed JSON array
+      return str.replace(/^\[|\]$/g, "").replace(/^["']|["']$/g, "").trim();
+    }
+  }
+  if (str.startsWith('"') && str.endsWith('"') && str.length >= 2) {
+    return str.slice(1, -1).trim();
+  }
+  return str;
+};
+
+export const parsePiedDominant = (
+  raw: unknown,
+): { pied: string; postePrincipal: string; posteSecondaire: string } => {
+  if (!raw) return { pied: "", postePrincipal: "", posteSecondaire: "" };
+  const str = String(raw).trim();
+  if (str.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(str);
+      return {
+        pied: String(parsed.pied || "").trim(),
+        postePrincipal: String(parsed.poste_principal || "").trim(),
+        posteSecondaire: String(parsed.poste_secondaire || "").trim(),
+      };
+    } catch {
+      return { pied: str, postePrincipal: "", posteSecondaire: "" };
+    }
+  }
+  return { pied: str, postePrincipal: "", posteSecondaire: "" };
+};
+
+export const buildInfo1String = (data: {
+  sourceDetection?: boolean;
+  commentIdentifie?: unknown;
+  piedDominant?: unknown;
+  postePrincipal?: unknown;
+  posteSecondaire?: unknown;
+  clubActuel?: unknown;
+}): string | null => {
+  const parts: string[] = [];
+  if (data.sourceDetection) {
+    parts.push("SOURCE:DETECTION");
+  }
+  const parsedPied = parsePiedDominant(data.piedDominant);
+  if (parsedPied.pied) {
+    parts.push(`PIED:${parsedPied.pied}`);
+  }
+  const posteP = String(data.postePrincipal || parsedPied.postePrincipal || "").trim();
+  if (posteP) {
+    parts.push(`POSTE_P:${posteP}`);
+  }
+  const posteS = String(data.posteSecondaire || parsedPied.posteSecondaire || "").trim();
+  if (posteS) {
+    parts.push(`POSTE_S:${posteS}`);
+  }
+  const club = String(data.clubActuel || "").trim();
+  if (club) {
+    parts.push(`CLUB:${club}`);
+  }
+  const identifie = cleanCommentIdentifie(data.commentIdentifie);
+  if (identifie) {
+    parts.push(`IDENTIFIE:${identifie}`);
+  }
+  const joined = parts.join("|");
+  return joined || null;
+};
+
+export const compactInfo1ToLimit = (info1: string, maxLen: number): string => {
+  if (!info1 || info1.length <= maxLen) return info1;
+  const tokens = info1.split("|").filter(Boolean);
+  const kept: string[] = [];
+  let currentLen = 0;
+
+  for (const token of tokens) {
+    const sep = kept.length > 0 ? 1 : 0;
+    if (currentLen + sep + token.length <= maxLen) {
+      kept.push(token);
+      currentLen += sep + token.length;
+    } else {
+      const remaining = maxLen - currentLen - sep;
+      const colonIdx = token.indexOf(":");
+      // Only include a partially truncated token if we can fit key + colon + at least 3 chars of value
+      if (colonIdx > 0 && remaining >= colonIdx + 4) {
+        kept.push(token.substring(0, remaining));
+      }
+      break;
+    }
+  }
+
+  return kept.join("|") || info1.substring(0, maxLen);
+};
+
+export const extractVarcharLimit = (error: any): number | null => {
+  const msg = String(error?.message || "");
+  if (error?.code === "22001" || msg.toLowerCase().includes("value too long for type character varying")) {
+    const match = msg.match(/character varying\((\d+)\)/i);
+    return match ? parseInt(match[1], 10) : 50;
+  }
+  return null;
+};
+
+export const sanitizePayloadForVarcharLimit = (payload: Record<string, any>, maxLen: number): { nextPayload: Record<string, any>; changed: boolean } => {
+  const nextPayload = { ...payload };
+  let changed = false;
+
+  // 1. Compact Info1 first while preserving SOURCE:DETECTION and priority tags
+  if (typeof nextPayload.Info1 === "string" && nextPayload.Info1.length > maxLen) {
+    nextPayload.Info1 = compactInfo1ToLimit(nextPayload.Info1, maxLen);
+    changed = true;
+    return { nextPayload, changed };
+  }
+
+  // 2. If Info1 is already <= maxLen (or absent) and 22001 still occurs, clamp long non-URL text fields
+  const urlKeys = new Set(["PhotoIdentiteUrl", "ActeNaissanceUrl", "CarteIdentiteParentUrl", "PhotoUrl", "Info2", "Info3"]);
+  for (const key of Object.keys(nextPayload)) {
+    const val = nextPayload[key];
+    if (typeof val === "string" && val.length > maxLen) {
+      if (urlKeys.has(key) && /^https?:\/\//i.test(val)) {
+        // Never truncate an HTTP URL (would corrupt the link); omit if the DB column cannot store it
+        delete nextPayload[key];
+      } else {
+        nextPayload[key] = val.substring(0, maxLen);
+      }
+      changed = true;
+    }
+  }
+
+  return { nextPayload, changed };
 };

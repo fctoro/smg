@@ -67,7 +67,7 @@ export async function updateSession(request: NextRequest) {
   if (!user && !isPublicRoute) {
     const redirectUrl = request.nextUrl.clone()
     redirectUrl.pathname = '/signin'
-    const redirectResponse = NextResponse.redirect(redirectUrl)
+    const redirectResponse = NextResponse.redirect(redirectUrl, 303)
     
     // IMPORTANT: Transférer les cookies pour ne pas perdre l'état de la session (refresh token)
     supabaseResponse.cookies.getAll().forEach((cookie) => {
@@ -79,7 +79,7 @@ export async function updateSession(request: NextRequest) {
   if (user && (request.nextUrl.pathname.startsWith('/signin') || request.nextUrl.pathname.startsWith('/signup') || request.nextUrl.pathname === '/')) {
     const redirectUrl = request.nextUrl.clone()
     redirectUrl.pathname = '/dashboard'
-    const redirectResponse = NextResponse.redirect(redirectUrl)
+    const redirectResponse = NextResponse.redirect(redirectUrl, 303)
 
     // IMPORTANT: Transférer les cookies pour ne pas perdre l'état de la session
     supabaseResponse.cookies.getAll().forEach((cookie) => {
@@ -102,7 +102,7 @@ export async function updateSession(request: NextRequest) {
     if (!isSuperAdmin) {
       const redirectUrl = request.nextUrl.clone()
       redirectUrl.pathname = '/dashboard'
-      const redirectResponse = NextResponse.redirect(redirectUrl)
+      const redirectResponse = NextResponse.redirect(redirectUrl, 303)
 
       supabaseResponse.cookies.getAll().forEach((cookie) => {
         redirectResponse.cookies.set(cookie.name, cookie.value)

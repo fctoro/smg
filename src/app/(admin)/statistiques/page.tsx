@@ -17,9 +17,7 @@ import {
   getDailyRevenue,
   getAvailableYears,
   combineYearlyData,
-  getPaymentRealAmounts,
   decomposePaymentTransactions,
-  isUSDDevise,
 } from "@/lib/club/statistics";
 import {
   GroupIcon,
@@ -330,71 +328,207 @@ export default function StatistiquesPage() {
 
   const yearsList = availableYears.length > 0 ? availableYears : Array.from({ length: currentYearActual - 2012 + 1 }, (_, i) => currentYearActual - i);
 
-  // EXPORTATION EXCEL EXPLOITABLE AVEC VENTILATION RÉELLE ET CONSOLIDATION
+  const getStatsExportData = (rows: typeof payments) => {
+    const playerMap = new Map(players.map((player) => [String(player.id), player]));
+    const periodLabel = dateFrom || dateTo
+      ? `${dateFrom || "Sans limite"} au ${dateTo || "Sans limite"}`
+      : selectedYear === "all"
+        ? "Toutes les périodes"
+        : `Saison ${selectedYear}-${Number(selectedYear) + 1}`;
+    const periodFileName = dateFrom || dateTo
+      ? `${dateFrom || "debut"}_au_${dateTo || "fin"}`
+      : selectedYear === "all"
+        ? "toutes_periodes"
+        : `saison_${selectedYear}`;
+    const headers = [
+      "Type de ligne",
+      "Période",
+      "Date du paiement",
+      "N° de reçu",
+      "Joueur",
+      "Matricule",
+      "Programme",
+      "Catégorie",
+      "Mode de paiement",
+      "Devise du paiement",
+      "Montant reçu (USD)",
+      "Montant reçu (HTG)",
+      "Équivalent consolidé (USD, taux 135)",
+      "Statut",
+      "Nombre de paiements",
+      "Taux HTG/USD",
+      "Joueurs actifs",
+    ];
+
+    const detailRows = rows.map((payment): (string | number)[] => {
+      const player = playerMap.get(String(payment.playerId));
+      const amountUSD = Number(payment.montantUS) || 0;
+      const amountHTG = Number(payment.montantHTG) || 0;
+      const status = payment.statut === "paid"
+        ? "Payé"
+        : payment.statut === "pending"
+          ? "En attente"
+          : payment.statut === "late"
+            ? "En retard"
+            : payment.statut || "";
+
+      return [
+        "PAIEMENT",
+        periodLabel,
+        payment.datePaiement || payment.periode || "",
+        (payment as any).numeroRecu || (payment as any).recuNo || `REC-${payment.id}`,
+        player
+          ? [player.prenom, player.nom].filter(Boolean).join(" ")
+          : `Joueur #${payment.playerId}`,
+        player?.matricule || "",
+        player?.programme || "FC Toro",
+        player?.categorie || "",
+        payment.methode || "Espèces",
+        payment.devise || (amountHTG > 0 ? "HTG" : "USD"),
+        amountUSD,
+        amountHTG,
+        amountUSD + amountHTG / 135,
+        status,
+        1,
+        135,
+        "",
+      ];
+    });
+
+    const paidRows = rows.filter((payment) => payment.statut === "paid");
+    const totalUSD = paidRows.reduce((total, payment) => total + (Number(payment.montantUS) || 0), 0);
+    const totalHTG = paidRows.reduce((total, payment) => total + (Number(payment.montantHTG) || 0), 0);
+    const createSummaryRow = (
+      label: string,
+      amountUSD: number | string = "",
+      amountHTG: number | string = "",
+      consolidatedUSD: number | string = "",
+      paymentCount: number | string = "",
+      activePlayers: number | string = "",
+      conversionRate: number | string = "",
+    ): (string | number)[] => [
+      `SYNTHÈSE — ${label}`,
+      periodLabel,
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      amountUSD,
+      amountHTG,
+      consolidatedUSD,
+      "",
+      paymentCount,
+      conversionRate,
+      activePlayers,
+    ];
+    const summaryRows = [
+      createSummaryRow("Total reçu en USD", totalUSD),
+      createSummaryRow("Total reçu en HTG", "", totalHTG),
+      createSummaryRow("Total consolidé en USD (taux fixe : 135 HTG/USD)", "", "", totalUSD + totalHTG / 135, "", "", 135),
+      createSummaryRow("Nombre de paiements encaissés", "", "", "", paidRows.length),
+      createSummaryRow("Joueurs actifs", "", "", "", "", totalActivePlayersCount),
+    ];
+
+    return {
+      headers,
+      detailRows,
+      summaryRows,
+      periodLabel,
+      periodFileName,
+      totalUSD,
+      totalHTG,
+      consolidatedTotal: totalUSD + totalHTG / 135,
+      paidCount: paidRows.length,
+    };
+  };
+
+  const downloadExport = (content: BlobPart, type: string, fileName: string) => {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const exportPaymentsCSV = (rows: typeof payments) => {
-    if (!rows || rows.length === 0) return;
-    const playerMap = new Map(players.map(p => [p.id, p]));
+    if (rows.length === 0) return;
+    const report = getStatsExportData(rows);
+    const csvRows = [report.headers, ...report.summaryRows, ...report.detailRows];
+    const csvContent = "\uFEFF" + csvRows.map((row) => row.map((value, index) => {
+      if (typeof value === "number") {
+        return [10, 11, 12].includes(index) ? value.toFixed(2).replace(".", ",") : String(value);
+      }
+      return `"${value.replace(/"/g, '""')}"`;
+    }).join(";")).join("\r\n");
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    
-    // Déterminer la période exacte d'extraction
-    let startStr = dateFrom;
-    let endStr = dateTo || todayStr;
+    downloadExport(csvContent, "text/csv;charset=utf-8", `extraction_fctoro_${report.periodFileName}.csv`);
+  };
 
-    if (!startStr && rows.length > 0) {
-      const dates = rows.map(p => p.datePaiement || p.periode || "").filter(Boolean).sort();
-      if (dates.length > 0) startStr = dates[0];
-    }
-    if (!startStr) startStr = todayStr;
+  const exportPaymentsExcel = (rows: typeof payments) => {
+    if (rows.length === 0) return;
+    const report = getStatsExportData(rows);
+    const escapeHtml = (value: string | number) => String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+    const detailTableRows = report.detailRows.map((row) => `<tr>${row.map((value, index) => {
+      const cell = typeof value === "number" && [10, 11, 12].includes(index)
+        ? `<td class="amount">${value.toFixed(2)}</td>`
+        : `<td>${escapeHtml(value)}</td>`;
+      return cell;
+    }).join("")}</tr>`).join("");
+    const excelContent = `
+      <html>
+        <head>
+          <meta charset="UTF-8">
+          <style>
+            body { font-family: Arial, sans-serif; color: #1f2937; }
+            h1 { color: #123b2a; font-size: 20px; }
+            h2 { margin-top: 28px; color: #123b2a; font-size: 16px; }
+            .period { color: #4b5563; margin-bottom: 16px; }
+            table { border-collapse: collapse; width: 100%; }
+            th { background: #123b2a; color: #fff; font-weight: bold; }
+            th, td { border: 1px solid #d1d5db; padding: 7px; text-align: left; }
+            .summary th { background: #e8f2ec; color: #123b2a; }
+            .summary td { font-weight: bold; }
+            .amount { mso-number-format: "0.00"; text-align: right; }
+          </style>
+        </head>
+        <body>
+          <h1>Rapport statistique — FC Toro</h1>
+          <p class="period">Période : ${escapeHtml(report.periodLabel)} | Filtre de statut : ${escapeHtml(statusFilter === "all" ? "Tous" : statusFilter)}</p>
+          <table class="summary">
+            <thead><tr><th>Indicateur</th><th>Valeur</th></tr></thead>
+            <tbody>
+              <tr><td>Total reçu en USD</td><td class="amount">${report.totalUSD.toFixed(2)}</td></tr>
+              <tr><td>Total reçu en HTG</td><td class="amount">${report.totalHTG.toFixed(2)}</td></tr>
+              <tr><td>Total consolidé en USD (taux fixe : 135 HTG/USD)</td><td class="amount">${report.consolidatedTotal.toFixed(2)}</td></tr>
+              <tr><td>Nombre de paiements encaissés</td><td>${report.paidCount}</td></tr>
+              <tr><td>Joueurs actifs</td><td>${totalActivePlayersCount}</td></tr>
+            </tbody>
+          </table>
+          <h2>Détail des paiements filtrés</h2>
+          <table>
+            <thead><tr>${report.headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead>
+            <tbody>${detailTableRows}</tbody>
+          </table>
+        </body>
+      </html>`;
 
-    const periodFileName = startStr === endStr 
-      ? startStr 
-      : `${startStr}_au_${endStr}`;
-
-    let csvContent = "\uFEFF";
-    csvContent += `Période d'extraction : du ${startStr} au ${endStr}\n`;
-    csvContent += "Date,Numero_Recu,Joueur,Matricule,Programme,Categorie,Mode_Paiement,Devise,Montant_USD,Montant_HTG,Statut\n";
-
-    rows.forEach(p => {
-      const pl = playerMap.get(String(p.playerId));
-      const pName = pl ? `"${(pl.prenom + ' ' + pl.nom).replace(/"/g, '""')}"` : `"Joueur #${p.playerId}"`;
-      const mat = pl?.matricule ? `"${pl.matricule.replace(/"/g, '""')}"` : '""';
-      const prog = pl?.programme ? `"${pl.programme.replace(/"/g, '""')}"` : '"FC Toro"';
-      const cat = pl?.categorie ? `"${pl.categorie.replace(/"/g, '""')}"` : '""';
-      const dt = p.datePaiement || p.periode || "";
-      const recu = (p as any).numeroRecu || (p as any).recuNo || `REC-${p.id}`;
-      const mode = p.methode || "especes";
-      
-      const u = Number(p.montantUS) || 0;
-      const h = Number(p.montantHTG) || 0;
-      const mntUS = u > 0 ? u.toFixed(2) : "0.00";
-      const mntHTG = h > 0 ? h.toFixed(2) : "0.00";
-      const statut = p.statut || "paid";
-
-      csvContent += `${dt},${recu},${pName},${mat},${prog},${cat},${mode},${p.devise || 'US'},${mntUS},${mntHTG},${statut}\n`;
-    });
-
-    // Lignes de synthèse totales au bas du fichier CSV pour Excel (avec devises explicites)
-    let totalUSDExport = 0;
-    let totalHTGExport = 0;
-
-    rows.filter(p => p.statut === "paid").forEach(p => {
-      totalUSDExport += Number(p.montantUS) || 0;
-      totalHTGExport += Number(p.montantHTG) || 0;
-    });
-    const totalConsolidatedExport = totalUSDExport + (totalHTGExport / 135);
-
-    csvContent += `\nTOTAL,,,,"TOTAL ENCAISSEMENTS RÉELS",,,${totalUSDExport.toFixed(2)} USD,${totalHTGExport.toFixed(2)} HTG,VALIDES\n`;
-    csvContent += `CONSOLIDÉ,,,,"TOTAL CONSOLIDÉ ÉQUIV. USD (TAUX 135)",,,${totalConsolidatedExport.toFixed(2)} USD,,OFFICIEL\n`;
-    csvContent += `JOUEURS_ACTIFS,,,,"EFFECTIF JOUEURS ACTIFS",,,${totalActivePlayersCount} Joueurs,,ACTIFS\n`;
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `extraction_fctoro_${periodFileName}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadExport(
+      `\uFEFF${excelContent}`,
+      "application/vnd.ms-excel;charset=utf-8",
+      `extraction_fctoro_${report.periodFileName}.xls`,
+    );
   };
 
   const yearlyData = useMemo(() => {
@@ -534,6 +668,13 @@ export default function StatistiquesPage() {
             >
               <DownloadIcon className="size-4" />
               <span>Exporter CSV</span>
+            </button>
+            <button
+              onClick={() => exportPaymentsExcel(filteredPayments)}
+              className="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#217346] px-4 text-xs font-medium text-white shadow-theme-xs transition-colors hover:bg-[#185c37]"
+            >
+              <DownloadIcon className="size-4" />
+              <span>Exporter Excel</span>
             </button>
           </div>
         </div>

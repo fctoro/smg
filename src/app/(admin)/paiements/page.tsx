@@ -64,6 +64,129 @@ const paymentPlans: PaymentPlan[] = [
   },
 ];
 
+type DatedPaymentAmounts = {
+  date: string;
+  usd: number;
+  htg: number;
+};
+
+type PaymentAmountSource = {
+  datePaiement?: string | null;
+  devise?: string | null;
+  montant?: number | string | null;
+  montantUS?: number | string | null;
+  montantHTG?: number | string | null;
+  taux?: number | string | null;
+  remarque?: string | null;
+};
+
+function getDatedPaymentAmounts(
+  payment: PaymentAmountSource,
+  registrationDate?: string | null,
+): DatedPaymentAmounts[] {
+  const remark = payment.remarque || "";
+  const dateFallback = registrationDate?.split("T")[0] || payment.datePaiement?.split("T")[0] || "";
+  const versements = [...remark.matchAll(/\[VERSEMENT:\s*([\d.]+)_([A-Za-z]+)(?:_TAUX:([\d.]+))?(?:_USD:([\d.]+))?_DATE:(\d{4}-\d{2}-\d{2})\]/gi)];
+  const soldeHtg = [...remark.matchAll(/\[SOLDE_HTG:\s*([\d.]+)_TAUX:\s*([\d.]+)_USD:\s*([\d.]+)\]/gi)];
+
+  if (versements.length === 0 && soldeHtg.length === 0) {
+    const amount = Number(payment.montant) || 0;
+    return [{
+      date: payment.datePaiement?.split("T")[0] || "",
+      usd: payment.devise === "HTG" ? 0 : amount,
+      htg: payment.devise === "HTG" ? amount : 0,
+    }];
+  }
+
+  const transactions: DatedPaymentAmounts[] = [];
+  let versementsUSD = 0;
+  let versementsHTG = 0;
+
+  versements.forEach((match) => {
+    const amount = parseFloat(match[1]) || 0;
+    const isHTG = (match[2] || "US").toUpperCase().includes("HTG");
+    const taux = parseFloat(match[3]) || Number(payment.taux) || 0;
+    const amountUSD = match[4]
+      ? parseFloat(match[4])
+      : (isHTG && taux > 0 ? amount / taux : amount);
+
+    if (isHTG) {
+      versementsHTG += amount;
+    } else {
+      versementsUSD += amountUSD;
+    }
+
+    transactions.push({
+      date: match[5] || payment.datePaiement?.split("T")[0] || "",
+      usd: isHTG ? 0 : amount,
+      htg: isHTG ? amount : 0,
+    });
+  });
+
+  if (versements.length === 0) {
+    soldeHtg.forEach((match) => {
+      const amountHTG = parseFloat(match[1]) || 0;
+      const taux = parseFloat(match[2]) || Number(payment.taux) || 0;
+      const amountUSD = parseFloat(match[3]) || (taux > 0 ? amountHTG / taux : 0);
+      versementsHTG += amountHTG;
+      versementsUSD += amountUSD;
+      transactions.push({
+        date: payment.datePaiement?.split("T")[0] || "",
+        usd: 0,
+        htg: amountHTG,
+      });
+    });
+  }
+
+  const totalUSD = Number(payment.montantUS) || (
+    payment.devise === "HTG" && Number(payment.taux) > 0
+      ? (Number(payment.montant) || 0) / Number(payment.taux)
+      : Number(payment.montant) || 0
+  );
+  const totalHTG = Number(payment.montantHTG) || (
+    payment.devise === "HTG" ? Number(payment.montant) || 0 : 0
+  );
+  const initialUSD = Math.max(0, totalUSD - versementsUSD);
+  const initialHTG = Math.max(0, totalHTG - versementsHTG);
+  const initialDate = remark.match(/\[DATE_INITIALE:(\d{4}-\d{2}-\d{2})\]/i)?.[1] || dateFallback;
+  const initialPrimary = payment.devise === "HTG"
+    ? initialHTG
+    : initialUSD > 0
+      ? initialUSD
+      : Number(payment.taux) > 0
+        ? initialHTG / Number(payment.taux)
+        : initialHTG > 0
+          ? initialHTG / 130
+          : 0;
+
+  if (initialPrimary > 0) {
+    transactions.push({
+      date: initialDate,
+      usd: payment.devise === "HTG" ? 0 : initialPrimary,
+      htg: payment.devise === "HTG" ? initialPrimary : 0,
+    });
+  } else if (versements.length === 0) {
+    const initialAmount = Number(payment.montant) || 0;
+    transactions.push({
+      date: initialDate,
+      usd: payment.devise === "HTG" ? 0 : initialAmount,
+      htg: payment.devise === "HTG" ? initialAmount : 0,
+    });
+  }
+
+  return transactions;
+}
+
+function isPaymentDateInRange(date: string, startDate: string, endDate: string): boolean {
+  if (!startDate && !endDate) return true;
+  const normalizedDate = date.split("T")[0];
+  return Boolean(
+    normalizedDate &&
+    (!startDate || normalizedDate >= startDate) &&
+    (!endDate || normalizedDate <= endDate)
+  );
+}
+
 import { PaymentAddModal } from "@/components/club/modals/PaymentAddModal";
 import { TableBodySkeleton } from "@/components/ui/skeleton/Skeleton";
 import { fetchProgrammes } from "@/lib/club/programmes";
@@ -96,6 +219,14 @@ function PaymentsPageContent() {
   const [codeUniqueFilter, setCodeUniqueFilter] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const selectedMonth = useMemo(() => {
+    if (!startDate || !endDate) return "";
+    const monthValue = startDate.slice(0, 7);
+    const [year, month] = monthValue.split("-").map(Number);
+    if (!year || !month || startDate !== `${monthValue}-01`) return "";
+    const lastDay = new Date(year, month, 0).getDate();
+    return endDate === `${monthValue}-${String(lastDay).padStart(2, "0")}` ? monthValue : "";
+  }, [startDate, endDate]);
 
   useEffect(() => {
     const m = searchParams.get("methode");
@@ -1188,6 +1319,9 @@ function PaymentsPageContent() {
         // Exclure les paiements de programmes spéciaux de la cotisation de saison
         if (payment.remarque && payment.remarque.includes("[PROGRAMME:")) return false;
 
+        const player = playerMap.get(payment.playerId);
+        if (!player) return false;
+
         if (methodeFilter !== "all") {
           const m = (payment.methode || "").toLowerCase().trim();
           const target = methodeFilter.toLowerCase().trim();
@@ -1195,17 +1329,11 @@ function PaymentsPageContent() {
         }
         if (deviseFilter !== "all" && payment.devise !== deviseFilter) return false;
 
-        // Filtrage par période (datePaiement YYYY-MM-DD)
-        if (payment.datePaiement) {
-          const pDate = payment.datePaiement.split("T")[0];
-          if (startDate && pDate < startDate) return false;
-          if (endDate && pDate > endDate) return false;
-        } else if (startDate || endDate) {
-          return false;
+        if (startDate || endDate) {
+          const hasPaymentInRange = getDatedPaymentAmounts(payment, player.dateInscription)
+            .some((transaction) => isPaymentDateInRange(transaction.date, startDate, endDate));
+          if (!hasPaymentInRange) return false;
         }
-
-        const player = playerMap.get(payment.playerId);
-        if (!player) return false;
 
         const safeMatricule = (player.matricule && !player.matricule.includes("XXXX")
           ? player.matricule
@@ -1827,8 +1955,49 @@ function PaymentsPageContent() {
     currentPageSafe * currentPageSize,
   );
 
+  const exportPeriodLabel = selectedMonth
+    ? `en ${new Date(
+        Number(selectedMonth.slice(0, 4)),
+        Number(selectedMonth.slice(5, 7)) - 1,
+        1,
+      ).toLocaleDateString("fr-FR", { month: "long", year: "numeric" })}`
+    : startDate && endDate
+      ? `du ${startDate} au ${endDate}`
+      : startDate
+        ? `à partir du ${startDate}`
+        : endDate
+          ? `jusqu'au ${endDate}`
+          : "toutes dates";
+  const exportFileSuffix = selectedMonth ||
+    (startDate || endDate
+      ? `${startDate || "debut"}_au_${endDate || "fin"}`
+      : new Date().toISOString().slice(0, 10));
+
   const getExportDataRows = () => {
-    return filteredPayments.map((payment) => {
+    const periodAmountsByPlayer = new Map<string, { usd: number; htg: number; payments: number }>();
+
+    payments.forEach((sourcePayment) => {
+      if (sourcePayment.remarque?.includes("[PROGRAMME:")) return;
+      if (
+        methodeFilter !== "all" &&
+        (sourcePayment.methode || "").toLowerCase().trim() !== methodeFilter.toLowerCase().trim()
+      ) {
+        return;
+      }
+
+      const sourcePlayer = playerMap.get(sourcePayment.playerId);
+      const amounts = periodAmountsByPlayer.get(sourcePayment.playerId) || { usd: 0, htg: 0, payments: 0 };
+      getDatedPaymentAmounts(sourcePayment, sourcePlayer?.dateInscription).forEach((transaction) => {
+        if (!isPaymentDateInRange(transaction.date, startDate, endDate)) return;
+        if (transaction.usd <= 0 && transaction.htg <= 0) return;
+        amounts.usd += transaction.usd;
+        amounts.htg += transaction.htg;
+        amounts.payments += 1;
+      });
+      periodAmountsByPlayer.set(sourcePayment.playerId, amounts);
+    });
+
+    const dataRows = filteredPayments.map((payment) => {
       const player = playerMap.get(payment.playerId);
       const playerName = player ? getPlayerFullName(player) : "Joueur Inconnu";
       const playerMatricule = player?.matricule || "-";
@@ -1837,6 +2006,9 @@ function PaymentsPageContent() {
       const devise = (payment.devise || "US") as "US" | "HTG";
       const deviseVersement = devise === "HTG" ? "HTG" : "USD";
       const montantPaid = typeof payment.montant === "number" ? payment.montant : (parseFloat(payment.montant) || 0);
+      const periodAmounts = periodAmountsByPlayer.get(payment.playerId) || { usd: 0, htg: 0, payments: 0 };
+      const periodPaidUSD = Math.round(periodAmounts.usd * 100) / 100;
+      const periodPaidHTG = Math.round(periodAmounts.htg * 100) / 100;
 
       const b = calculateBalance(payment);
       const totalDueUSD = payment.remarque?.match(/\[TOTAL_DUE:\s*([\d.]+)\s*\]/i)?.[1];
@@ -1904,13 +2076,24 @@ function PaymentsPageContent() {
           .reduce((sum, p) => sum + (Number(p.montant) || 0), 0) * 100
       ) / 100;
 
-      const playerHistorySummary = playerAllPayments
-        .map((p) => {
-          const d = p.datePaiement ? formatClubDate(p.datePaiement) : "N/D";
-          const dev = (p.devise || "US") === "US" ? "USD" : "HTG";
-          return `[${d}: ${p.montant} ${dev} (${mapModeStr(p.methode)})]`;
+      const detailedPaymentTransactions = playerAllPayments
+        .flatMap((p) => {
+          const sourcePlayer = playerMap.get(p.playerId);
+          return getDatedPaymentAmounts(p, sourcePlayer?.dateInscription)
+            .filter((transaction) => transaction.usd > 0 || transaction.htg > 0);
+        })
+        .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+      const playerHistorySummary = detailedPaymentTransactions
+        .map((transaction) => {
+          const d = transaction.date ? formatClubDate(transaction.date) : "N/D";
+          const amounts = [
+            transaction.usd > 0 ? `${transaction.usd} USD` : "",
+            transaction.htg > 0 ? `${transaction.htg} HTG` : "",
+          ].filter(Boolean).join(" + ");
+          return `[${d}: ${amounts}]`;
         })
         .join(" | ");
+      const detailedPaymentCount = detailedPaymentTransactions.length;
 
       const photoMatches = extractPhotoUrlsFromRemark(payment.remarque);
       const justificatifs = photoMatches.length > 0 ? `Oui (${photoMatches.length} pièce(s))` : "Non";
@@ -1934,6 +2117,10 @@ function PaymentsPageContent() {
         playerMatricule,
         playerName,
         playerCategory,
+        periodPaidUSD,
+        periodPaidHTG,
+        periodAmounts.payments,
+        playerHistorySummary,
         planLabel,
         rabaisPctNum,
         cleanRubriques,
@@ -1951,17 +2138,37 @@ function PaymentsPageContent() {
         payment.datePaiement ? formatClubDate(payment.datePaiement) : "-",
         playerCumulUSD,
         playerCumulHTG,
-        playerAllPayments.length,
-        playerHistorySummary,
+        detailedPaymentCount,
         justificatifs,
       ];
     });
+
+    const periodTotal = filteredPayments.reduce((total, payment) => {
+      const amounts = periodAmountsByPlayer.get(payment.playerId);
+      if (amounts) {
+        total.usd += amounts.usd;
+        total.htg += amounts.htg;
+        total.payments += amounts.payments;
+      }
+      return total;
+    }, { usd: 0, htg: 0, payments: 0 });
+    const summaryRow: (string | number)[] = new Array(exportHeaders.length).fill("");
+    summaryRow[1] = `TOTAL ENCAISSÉ ${exportPeriodLabel} - ${dataRows.length} joueur(s) payeur(s)`;
+    summaryRow[3] = Math.round(periodTotal.usd * 100) / 100;
+    summaryRow[4] = Math.round(periodTotal.htg * 100) / 100;
+    summaryRow[5] = periodTotal.payments;
+
+    return [summaryRow, ...dataRows];
   };
 
   const exportHeaders = [
     "Matricule",
     "Joueur (Nom & Prénom)",
     "Catégorie",
+    `Montant Versé ${exportPeriodLabel} (USD)`,
+    `Montant Versé ${exportPeriodLabel} (HTG)`,
+    `Nombre de paiements ${exportPeriodLabel}`,
+    "Historique détaillé des paiements (date, montant, devise)",
     "Plan de Règlement",
     "Rabais (%)",
     "Articles / Rubriques Payés (Reçu)",
@@ -1980,7 +2187,6 @@ function PaymentsPageContent() {
     "Cumul Payé Joueur (USD)",
     "Cumul Payé Joueur (HTG)",
     "Nbre Total de Versements",
-    "Historique des Versements Joueur",
     "Justificatif Joint",
   ];
 
@@ -2005,7 +2211,7 @@ function PaymentsPageContent() {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.setAttribute("download", `paiements_fc_toro_${new Date().toISOString().slice(0, 10)}.csv`);
+        link.setAttribute("download", `paiements_fc_toro_${exportFileSuffix}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -2025,8 +2231,11 @@ function PaymentsPageContent() {
 
         const thead = exportHeaders.map((h) => `<th>${h}</th>`).join("");
         const tbody = rows
-          .map((row) => {
-            return `<tr>${row
+          .map((row, rowIndex) => {
+            const summaryStyle = rowIndex === 0
+              ? ' style="font-weight: bold; background-color: #f2f2f2;"'
+              : "";
+            return `<tr${summaryStyle}>${row
               .map((field) => {
                 if (typeof field === "number") {
                   return `<td style="text-align: right;" align="right">${field}</td>`;
@@ -2045,6 +2254,7 @@ function PaymentsPageContent() {
               table { border-collapse: collapse; }
               td, th { border: 1px solid #dddddd; padding: 4px; }
               th { background-color: #f2f2f2; font-weight: bold; }
+              td:nth-child(7), th:nth-child(7) { width: 420px; white-space: normal; }
             </style>
           </head>
           <body>
@@ -2060,7 +2270,7 @@ function PaymentsPageContent() {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.setAttribute("download", `paiements_fc_toro_${new Date().toISOString().slice(0, 10)}.xls`);
+        link.setAttribute("download", `paiements_fc_toro_${exportFileSuffix}.xls`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -2404,6 +2614,31 @@ function PaymentsPageContent() {
               </svg>
               Période :
             </span>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="payments-month-filter" className="text-xs text-gray-500 dark:text-gray-400">
+                Mois
+              </label>
+              <input
+                id="payments-month-filter"
+                type="month"
+                value={selectedMonth}
+                onChange={(event) => {
+                  const monthValue = event.target.value;
+                  if (monthValue) {
+                    const [year, month] = monthValue.split("-").map(Number);
+                    const lastDay = new Date(year, month, 0).getDate();
+                    setStartDate(`${monthValue}-01`);
+                    setEndDate(`${monthValue}-${String(lastDay).padStart(2, "0")}`);
+                  } else {
+                    setStartDate("");
+                    setEndDate("");
+                  }
+                  setCurrentPage(1);
+                }}
+                className="h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs text-gray-800 shadow-theme-xs focus:border-brand-300 focus:ring-2 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+              />
+            </div>
 
             <div className="flex items-center gap-1.5">
               <span className="text-xs text-gray-500 dark:text-gray-400">Du</span>

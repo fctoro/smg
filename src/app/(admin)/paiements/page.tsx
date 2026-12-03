@@ -753,7 +753,7 @@ function PaymentsPageContent() {
         baseRemarque += ` [SOLDE_HTG:${newAmountNum}_TAUX:${editTaux}_USD:${addedUSD.toFixed(2)}]`;
       }
       if (newAmountNum > 0) {
-        baseRemarque += ` [VERSEMENT:${newAmountNum}_${editDevise}_DATE:${paymentDateToSave}]`;
+        baseRemarque += ` [VERSEMENT:${newAmountNum}_${editDevise}_TAUX:${editTaux}_DATE:${paymentDateToSave}]`;
         baseRemarque += ` [DERNIER_VERSEMENT:${paymentDateToSave}]`;
       }
 

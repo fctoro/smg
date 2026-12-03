@@ -25,10 +25,60 @@ import {
   CheckCircleIcon,
   DownloadIcon,
 } from "@/icons";
+import { fetchProgrammes } from "@/lib/club/programmes";
+import type { Payment, ProgrammeMatch } from "@/types/club";
 
 const TRACKING_KEY = "club-tracking-active-time-v1";
 type TrackingPeriod = "day" | "week" | "month" | "year";
 type TrackingTimeByDay = Record<string, number>;
+
+const getPaymentActivity = (payment: Payment) => {
+  const remark = String(payment.remarque || "");
+  const programmeMatch = remark.match(/\[PROGRAMME:\s*([^\]]+)\]/i)
+    || remark.match(/\bProgramme:\s*([^|()[\]]+)/i);
+  return programmeMatch?.[1].trim() || "Cotisation saisonnière";
+};
+
+const getPaymentType = (payment: Payment) => {
+  const remark = String(payment.remarque || "");
+  const plan = remark.match(/\[PLAN:\s*([^\]]+)\]/i)?.[1].trim().toLowerCase();
+  const planLabels: Record<string, string> = {
+    mensuel: "Paiement mensuel",
+    semestriel: "Paiement semestriel",
+    annuel: "Paiement annuel",
+    boursier: "Paiement sponsorisé",
+    aucun: "Paiement ponctuel",
+  };
+  const typeLabels: string[] = [];
+
+  if (plan) {
+    typeLabels.push(planLabels[plan] || `Paiement ${plan}`);
+  } else if (/\bmensuel(le)?\b/i.test(remark)) {
+    typeLabels.push("Paiement mensuel");
+  } else if (/\bsemestriel(le)?\b/i.test(remark)) {
+    typeLabels.push("Paiement semestriel");
+  } else if (/\bannuel(le)?\b/i.test(remark)) {
+    typeLabels.push("Paiement annuel");
+  }
+
+  const rubrics = remark.match(/Rubriques:\s*(.*?)(?=\s+Plan:|$)/i)?.[1]
+    .split(",")
+    .map((label) => label.trim())
+    .filter(Boolean) || [];
+  rubrics.forEach((rubric) => {
+    const label = /uniforme/i.test(rubric) ? "Uniformes" : rubric;
+    if (!typeLabels.some((existing) => existing.toLowerCase() === label.toLowerCase())) {
+      typeLabels.push(label);
+    }
+  });
+
+  if (typeLabels.length === 0) {
+    return getPaymentActivity(payment) === "Cotisation saisonnière"
+      ? "Cotisation saisonnière"
+      : "Paiement du programme";
+  }
+  return typeLabels.join(" · ");
+};
 
 const getTrackingDateKey = (date: Date) => date.toISOString().slice(0, 10);
 const getTrackingPeriodStart = (date: Date, period: TrackingPeriod) => {
@@ -53,12 +103,14 @@ const formatTrackingDuration = (seconds: number) => {
 };
 
 export default function StatistiquesPage() {
-  const { players, payments } = useClubData();
+  const { players, payments, hydrated } = useClubData();
   const [selectedYear, setSelectedYear] = useState<string>("all");
   const [periodType, setPeriodType] = useState<'daily' | 'yearly' | 'monthly' | 'weekly'>("yearly");
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [specialProgrammes, setSpecialProgrammes] = useState<ProgrammeMatch[]>([]);
+  const [selectedProgramme, setSelectedProgramme] = useState("all");
   const [trackingPeriod, setTrackingPeriod] = useState<TrackingPeriod>("day");
   const [trackingReferenceDate, setTrackingReferenceDate] = useState(() => new Date());
   const [trackingActiveSeconds, setTrackingActiveSeconds] = useState(0);
@@ -69,6 +121,20 @@ export default function StatistiquesPage() {
   const isAllTime = selectedYear === "all";
   const displayYear = isAllTime ? currentYearActual : parseInt(selectedYear || String(currentYearActual), 10);
 
+  useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+    fetchProgrammes()
+      .then((items) => {
+        if (!cancelled) setSpecialProgrammes(items);
+      })
+      .catch((error) => {
+        console.error("Erreur de chargement des programmes pour les statistiques :", error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated]);
 
   useEffect(() => {
     try {
@@ -172,9 +238,23 @@ export default function StatistiquesPage() {
     return decomposePaymentTransactions(payments, players);
   }, [payments, players]);
 
+  const specialProgrammePayments = useMemo(
+    () => decomposedPayments.filter((payment) => getPaymentActivity(payment) !== "Cotisation saisonnière"),
+    [decomposedPayments],
+  );
+  const specialProgrammeNames = useMemo(() => {
+    const names = new Set(specialProgrammes.map((programme) => programme.nom.trim()).filter(Boolean));
+    specialProgrammePayments.forEach((payment) => names.add(getPaymentActivity(payment)));
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [specialProgrammes, specialProgrammePayments]);
+  const seasonalPayments = useMemo(
+    () => decomposedPayments.filter((payment) => getPaymentActivity(payment) === "Cotisation saisonnière"),
+    [decomposedPayments],
+  );
+
   // Filtrage strict : uniquement les transactions filtrées (avec prise en compte de la saison)
   const filteredPayments = useMemo(() => {
-    return decomposedPayments.filter((p) => {
+    return seasonalPayments.filter((p) => {
       if (statusFilter !== "all" && p.statut !== statusFilter) return false;
       const dateStr = p.datePaiement || p.periode || (p as any).createdAt || null;
       if (!isDateInRange(dateStr, dateFrom, dateTo)) return false;
@@ -188,7 +268,69 @@ export default function StatistiquesPage() {
       }
       return true;
     });
-  }, [decomposedPayments, dateFrom, dateTo, statusFilter, selectedYear]);
+  }, [seasonalPayments, dateFrom, dateTo, statusFilter, selectedYear]);
+
+  const filteredProgrammePayments = useMemo(() => {
+    return specialProgrammePayments.filter((payment) => {
+      if (statusFilter !== "all" && payment.statut !== statusFilter) return false;
+      const dateStr = payment.datePaiement || payment.periode || (payment as any).createdAt || null;
+      if (!isDateInRange(dateStr, dateFrom, dateTo)) return false;
+
+      if (selectedYear !== "all") {
+        const paymentYear = dateStr ? String(dateStr).slice(0, 4) : "";
+        const periodYear = payment.periode ? String(payment.periode).slice(0, 4) : "";
+        if (paymentYear !== selectedYear && periodYear !== selectedYear) return false;
+      }
+      if (selectedProgramme !== "all" && getPaymentActivity(payment).toLowerCase() !== selectedProgramme.toLowerCase()) {
+        return false;
+      }
+      return true;
+    });
+  }, [specialProgrammePayments, dateFrom, dateTo, statusFilter, selectedYear, selectedProgramme]);
+
+  const specialProgrammeRows = useMemo(() => {
+    const programmeMap = new Map(
+      specialProgrammes.map((programme) => [programme.nom.trim().toLowerCase(), programme]),
+    );
+    const names = new Set(specialProgrammes.map((programme) => programme.nom.trim()).filter(Boolean));
+    filteredProgrammePayments.forEach((payment) => names.add(getPaymentActivity(payment)));
+
+    return Array.from(names)
+      .filter((name) => {
+        if (selectedProgramme !== "all" && name.toLowerCase() !== selectedProgramme.toLowerCase()) return false;
+        if (selectedYear === "all") return true;
+        const programme = programmeMap.get(name.toLowerCase());
+        return Boolean(
+          programme?.saison?.includes(selectedYear)
+          || programme?.date_programme?.startsWith(selectedYear)
+          || filteredProgrammePayments.some((payment) =>
+            getPaymentActivity(payment).toLowerCase() === name.toLowerCase()
+            && String(payment.datePaiement || payment.periode || "").startsWith(selectedYear)),
+        );
+      })
+      .map((name) => {
+        const programme = programmeMap.get(name.toLowerCase());
+        const programmePayments = filteredProgrammePayments.filter(
+          (payment) => getPaymentActivity(payment).toLowerCase() === name.toLowerCase(),
+        );
+        const paidPayments = programmePayments.filter((payment) => payment.statut === "paid");
+        const paidPlayerIds = new Set(paidPayments.map((payment) => String(payment.playerId)));
+        const totalUSD = paidPayments.reduce((total, payment) => total + (Number(payment.montantUS) || 0), 0);
+        const totalHTG = paidPayments.reduce((total, payment) => total + (Number(payment.montantHTG) || 0), 0);
+
+        return {
+          name,
+          programme,
+          registeredPlayers: programme?.joueurs?.length || 0,
+          paidPlayerCount: paidPlayerIds.size,
+          paidPaymentCount: paidPayments.length,
+          totalUSD,
+          totalHTG,
+          payments: programmePayments,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [specialProgrammes, filteredProgrammePayments, selectedProgramme, selectedYear]);
 
   // FILTRAGE STRICT DES JOUEURS : UNIQUEMENT LES JOUEURS ACTIFS DE LA SAISON !
   const activePlayersList = useMemo(() => {
@@ -258,12 +400,12 @@ export default function StatistiquesPage() {
     const startDayStr = getDateDayString(getTrackingPeriodStart(trackingReferenceDate, trackingPeriod));
     const endDayStr = getDateDayString(trackingReferenceDate);
 
-    return decomposedPayments.filter((payment) => {
+    return seasonalPayments.filter((payment) => {
       if (payment.statut !== "paid") return false;
       const dateStr = payment.datePaiement || (payment as any).dateTransact || (payment as any).dtCreation || `${payment.periode}-01`;
       return isDateInRange(dateStr, startDayStr, endDayStr);
     });
-  }, [decomposedPayments, trackingPeriod, trackingReferenceDate]);
+  }, [seasonalPayments, trackingPeriod, trackingReferenceDate]);
 
   const trackingPeriodTime = useMemo(() => {
     const start = getTrackingPeriodStart(trackingReferenceDate, trackingPeriod);
@@ -305,7 +447,7 @@ export default function StatistiquesPage() {
   const playerStatusStats = useMemo(() => {
     const counts: Record<string, number> = {
       "Boursier (100%)": 0,
-      "Demi-bourse (2500 HTG)": 0,
+      "Sponsorisé": 0,
       "Joueur spécial": 0,
       "Plein tarif (Standard)": 0,
     };
@@ -313,7 +455,7 @@ export default function StatistiquesPage() {
     filteredPlayers.forEach((player) => {
       const raw = (player.statutJoueur || "").toLowerCase().trim();
       if (raw.includes("demi")) {
-        counts["Demi-bourse (2500 HTG)"] += 1;
+        counts["Sponsorisé"] += 1;
       } else if (raw.includes("bourse") || raw.includes("boursier")) {
         counts["Boursier (100%)"] += 1;
       } else if (raw.includes("spec") || raw.includes("spéc")) {
@@ -326,7 +468,15 @@ export default function StatistiquesPage() {
     return counts;
   }, [filteredPlayers]);
 
-  const yearsList = availableYears.length > 0 ? availableYears : Array.from({ length: currentYearActual - 2012 + 1 }, (_, i) => currentYearActual - i);
+  const fallbackYears = availableYears.length > 0
+    ? availableYears
+    : Array.from({ length: currentYearActual - 2012 + 1 }, (_, i) => currentYearActual - i);
+  const programmeYears = specialProgrammes.flatMap((programme) => {
+    const seasonYear = String(programme.saison || "").match(/\d{4}/)?.[0];
+    const programmeYear = seasonYear || String(programme.date_programme || "").slice(0, 4);
+    return /^\d{4}$/.test(programmeYear) ? [Number(programmeYear)] : [];
+  });
+  const yearsList = Array.from(new Set([...fallbackYears, ...programmeYears])).sort((a, b) => b - a);
 
   const getStatsExportData = (rows: typeof payments) => {
     const playerMap = new Map(players.map((player) => [String(player.id), player]));
@@ -347,7 +497,9 @@ export default function StatistiquesPage() {
       "N° de reçu",
       "Joueur",
       "Matricule",
-      "Programme",
+      "Équipe du joueur",
+      "Activité",
+      "Type de paiement",
       "Catégorie",
       "Mode de paiement",
       "Devise du paiement",
@@ -356,8 +508,10 @@ export default function StatistiquesPage() {
       "Équivalent consolidé (USD, taux 135)",
       "Statut",
       "Nombre de paiements",
+      "Joueurs payeurs",
       "Taux HTG/USD",
       "Joueurs actifs",
+      "Saison(s) du joueur",
     ];
 
     const detailRows = rows.map((payment): (string | number)[] => {
@@ -371,6 +525,13 @@ export default function StatistiquesPage() {
           : payment.statut === "late"
             ? "En retard"
             : payment.statut || "";
+      const playerSeasons = player
+        ? Array.from(new Set([
+            player.saison,
+            ...(player.saisons || []),
+            player.entrySeason,
+          ].map((season) => String(season || "").trim()).filter(Boolean))).join(", ")
+        : "";
 
       return [
         "PAIEMENT",
@@ -382,6 +543,8 @@ export default function StatistiquesPage() {
           : `Joueur #${payment.playerId}`,
         player?.matricule || "",
         player?.programme || "FC Toro",
+        getPaymentActivity(payment),
+        getPaymentType(payment),
         player?.categorie || "",
         payment.methode || "Espèces",
         payment.devise || (amountHTG > 0 ? "HTG" : "USD"),
@@ -390,8 +553,10 @@ export default function StatistiquesPage() {
         amountUSD + amountHTG / 135,
         status,
         1,
+        "",
         135,
         "",
+        playerSeasons,
       ];
     });
 
@@ -406,33 +571,29 @@ export default function StatistiquesPage() {
       paymentCount: number | string = "",
       activePlayers: number | string = "",
       conversionRate: number | string = "",
-    ): (string | number)[] => [
-      `SYNTHÈSE — ${label}`,
-      periodLabel,
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      amountUSD,
-      amountHTG,
-      consolidatedUSD,
-      "",
-      paymentCount,
-      conversionRate,
-      activePlayers,
-    ];
+      paidPlayers: number | string = "",
+    ): (string | number)[] => {
+      const row: (string | number)[] = Array(headers.length).fill("");
+      row[0] = `SYNTHÈSE — ${label}`;
+      row[1] = periodLabel;
+      row[12] = amountUSD;
+      row[13] = amountHTG;
+      row[14] = consolidatedUSD;
+      row[16] = paymentCount;
+      row[17] = paidPlayers;
+      row[18] = conversionRate;
+      row[19] = activePlayers;
+      return row;
+    };
+    const paidPlayerCount = new Set(paidRows.map((payment) => String(payment.playerId))).size;
     const summaryRows = [
       createSummaryRow("Total reçu en USD", totalUSD),
       createSummaryRow("Total reçu en HTG", "", totalHTG),
       createSummaryRow("Total consolidé en USD (taux fixe : 135 HTG/USD)", "", "", totalUSD + totalHTG / 135, "", "", 135),
       createSummaryRow("Nombre de paiements encaissés", "", "", "", paidRows.length),
+      createSummaryRow("Joueurs payeurs", "", "", "", "", "", "", paidPlayerCount),
       createSummaryRow("Joueurs actifs", "", "", "", "", totalActivePlayersCount),
     ];
-
     return {
       headers,
       detailRows,
@@ -457,18 +618,157 @@ export default function StatistiquesPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const getSpecialProgrammeExportFileName = () => {
+    const programmePart = selectedProgramme === "all"
+      ? "tous_programmes"
+      : selectedProgramme.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    const yearPart = selectedYear === "all" ? "toutes_saisons" : `saison_${selectedYear}`;
+    return `statistiques_programmes_${programmePart}_${yearPart}`;
+  };
+
+  const exportSpecialProgrammesCSV = () => {
+    const report = getStatsExportData(filteredProgrammePayments);
+    const programmeHeaders = [
+      "Saison du programme",
+      "Catégorie du programme",
+      "Date du programme",
+      "Joueurs inscrits au programme",
+      "Joueurs payeurs",
+      "Paiements validés du programme",
+      "Reçu programme (USD)",
+      "Reçu programme (HTG)",
+    ];
+    const headers = [...report.headers, ...programmeHeaders];
+    const summaryRows = specialProgrammeRows.map((programme): (string | number)[] => {
+      const row: (string | number)[] = Array(headers.length).fill("");
+      row[0] = "SYNTHÈSE PROGRAMME";
+      row[1] = report.periodLabel;
+      row[7] = programme.name;
+      row[report.headers.length] = programme.programme?.saison || "";
+      row[report.headers.length + 1] = programme.programme?.categorie || "";
+      row[report.headers.length + 2] = programme.programme?.date_programme || "";
+      row[report.headers.length + 3] = programme.programme ? programme.registeredPlayers : "";
+      row[report.headers.length + 4] = programme.paidPlayerCount;
+      row[report.headers.length + 5] = programme.paidPaymentCount;
+      row[report.headers.length + 6] = programme.totalUSD;
+      row[report.headers.length + 7] = programme.totalHTG;
+      return row;
+    });
+    const detailRows = report.detailRows.map((row, index): (string | number)[] => {
+      const programmeName = getPaymentActivity(filteredProgrammePayments[index]);
+      const programme = specialProgrammeRows.find(
+        (item) => item.name.toLowerCase() === programmeName.toLowerCase(),
+      );
+      return [
+        ...row,
+        programme?.programme?.saison || "",
+        programme?.programme?.categorie || "",
+        programme?.programme?.date_programme || "",
+        programme?.programme ? programme.registeredPlayers : "",
+        "",
+        "",
+        "",
+        "",
+      ];
+    });
+    const csvRows = [headers, ...summaryRows, ...detailRows];
+    const csvContent = "\uFEFF" + csvRows.map((row) => row.map((value, index) => {
+      if (typeof value === "number") {
+        return [12, 13, 14, 15, report.headers.length + 6, report.headers.length + 7].includes(index)
+          ? value.toFixed(2).replace(".", ",")
+          : String(value);
+      }
+      return `"${value.replace(/"/g, '""')}"`;
+    }).join(";")).join("\r\n");
+    downloadExport(csvContent, "text/csv;charset=utf-8", `${getSpecialProgrammeExportFileName()}.csv`);
+  };
+
+  const exportSpecialProgrammesExcel = () => {
+    const report = getStatsExportData(filteredProgrammePayments);
+    const escapeHtml = (value: string | number) => String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+    const programmeRows = specialProgrammeRows.map((row) => `
+      <tr>
+        <td>${escapeHtml(row.name)}</td>
+        <td>${escapeHtml(row.programme?.saison || "")}</td>
+        <td>${escapeHtml(row.programme?.categorie || "")}</td>
+        <td>${escapeHtml(row.programme?.date_programme || "")}</td>
+        <td>${row.programme ? row.registeredPlayers : "N/D"}</td>
+        <td>${row.paidPlayerCount}</td>
+        <td>${row.paidPaymentCount}</td>
+        <td class="amount">${row.totalUSD.toFixed(2)}</td>
+        <td class="amount">${row.totalHTG.toFixed(2)}</td>
+      </tr>`).join("");
+    const extraHeaders = [
+      "Saison du programme",
+      "Catégorie du programme",
+      "Date du programme",
+      "Joueurs inscrits au programme",
+    ];
+    const detailHeaders = [...report.headers, ...extraHeaders];
+    const paymentRows = report.detailRows.map((row, index) => {
+      const programmeName = getPaymentActivity(filteredProgrammePayments[index]);
+      const programme = specialProgrammeRows.find(
+        (item) => item.name.toLowerCase() === programmeName.toLowerCase(),
+      );
+      const detailRow = [
+        ...row,
+        programme?.programme?.saison || "",
+        programme?.programme?.categorie || "",
+        programme?.programme?.date_programme || "",
+        programme?.programme ? programme.registeredPlayers : "",
+      ];
+      return `<tr>${detailRow.map((value, columnIndex) => {
+        const isAmount = typeof value === "number" && [12, 13, 14, 15].includes(columnIndex);
+        return isAmount
+          ? `<td class="amount">${value.toFixed(2)}</td>`
+          : `<td>${escapeHtml(value)}</td>`;
+      }).join("")}</tr>`;
+    }).join("");
+    const excelContent = `
+      <html><head><meta charset="UTF-8"><style>
+        body { font-family: Arial, sans-serif; color: #1f2937; }
+        h1, h2 { color: #123b2a; }
+        table { border-collapse: collapse; width: 100%; margin-bottom: 24px; }
+        th { background: #123b2a; color: #fff; font-weight: bold; }
+        th, td { border: 1px solid #d1d5db; padding: 7px; text-align: left; }
+        .amount { mso-number-format: "0.00"; text-align: right; }
+      </style></head><body>
+        <h1>Statistiques des programmes spéciaux — FC Toro</h1>
+        <p>Les montants des synthèses correspondent aux paiements validés et restent ventilés dans leur devise réellement encaissée. Le détail conserve toutes les colonnes du rapport statistique habituel.</p>
+        <h2>Synthèse par programme</h2>
+        <table><thead><tr>
+          <th>Programme</th><th>Saison</th><th>Catégorie</th><th>Date du programme</th>
+          <th>Joueurs inscrits</th><th>Joueurs ayant payé</th><th>Paiements validés</th><th>Reçu USD</th><th>Reçu HTG</th>
+        </tr></thead><tbody>${programmeRows}</tbody></table>
+        <h2>Détail des paiements — ${escapeHtml(selectedYear === "all" ? "Toutes les saisons" : `Saison ${selectedYear}`)}</h2>
+        <table><thead><tr>
+          ${detailHeaders.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}
+        </tr></thead><tbody>${paymentRows}</tbody></table>
+      </body></html>`;
+    downloadExport(`\uFEFF${excelContent}`, "application/vnd.ms-excel;charset=utf-8", `${getSpecialProgrammeExportFileName()}.xls`);
+  };
+
   const exportPaymentsCSV = (rows: typeof payments) => {
     if (rows.length === 0) return;
     const report = getStatsExportData(rows);
-    const csvRows = [report.headers, ...report.summaryRows, ...report.detailRows];
+    const csvRows = [
+      report.headers,
+      ...report.summaryRows,
+      ...report.detailRows,
+    ];
     const csvContent = "\uFEFF" + csvRows.map((row) => row.map((value, index) => {
       if (typeof value === "number") {
-        return [10, 11, 12].includes(index) ? value.toFixed(2).replace(".", ",") : String(value);
+        return [12, 13, 14].includes(index) ? value.toFixed(2).replace(".", ",") : String(value);
       }
       return `"${value.replace(/"/g, '""')}"`;
     }).join(";")).join("\r\n");
 
-    downloadExport(csvContent, "text/csv;charset=utf-8", `extraction_fctoro_${report.periodFileName}.csv`);
+    downloadExport(csvContent, "text/csv;charset=utf-8", `extraction_fctoro_saison_reguliere_detail_complet_${report.periodFileName}.csv`);
   };
 
   const exportPaymentsExcel = (rows: typeof payments) => {
@@ -481,7 +781,7 @@ export default function StatistiquesPage() {
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
     const detailTableRows = report.detailRows.map((row) => `<tr>${row.map((value, index) => {
-      const cell = typeof value === "number" && [10, 11, 12].includes(index)
+      const cell = typeof value === "number" && [12, 13, 14].includes(index)
         ? `<td class="amount">${value.toFixed(2)}</td>`
         : `<td>${escapeHtml(value)}</td>`;
       return cell;
@@ -504,8 +804,9 @@ export default function StatistiquesPage() {
           </style>
         </head>
         <body>
-          <h1>Rapport statistique — FC Toro</h1>
+          <h1>Rapport statistique — Saison régulière — FC Toro</h1>
           <p class="period">Période : ${escapeHtml(report.periodLabel)} | Filtre de statut : ${escapeHtml(statusFilter === "all" ? "Tous" : statusFilter)}</p>
+          <p>Le détail conserve l’activité et le type de chaque paiement, sans synthèse des encaissements ni calcul du taux de recouvrement par activité.</p>
           <table class="summary">
             <thead><tr><th>Indicateur</th><th>Valeur</th></tr></thead>
             <tbody>
@@ -527,7 +828,7 @@ export default function StatistiquesPage() {
     downloadExport(
       `\uFEFF${excelContent}`,
       "application/vnd.ms-excel;charset=utf-8",
-      `extraction_fctoro_${report.periodFileName}.xls`,
+      `extraction_fctoro_saison_reguliere_detail_complet_${report.periodFileName}.xls`,
     );
   };
 
@@ -542,7 +843,14 @@ export default function StatistiquesPage() {
 
   const weeklyRevenueData = useMemo(() => getWeeklyRevenue(filteredPayments, displayYear), [filteredPayments, displayYear]);
   const weeklyRegistrationsData = useMemo(() => getWeeklyRegistrations(filteredPlayers, displayYear), [filteredPlayers, displayYear]);
-  const dailyRevenueData = useMemo(() => getDailyRevenue(decomposedPayments, dateFrom || new Date().toISOString().slice(0, 10), players), [decomposedPayments, dateFrom, players]);
+  const dailyRevenueData = useMemo(() => getDailyRevenue(seasonalPayments, dateFrom || new Date().toISOString().slice(0, 10), players), [seasonalPayments, dateFrom, players]);
+  const specialProgrammeTotals = useMemo(() => specialProgrammeRows.reduce(
+    (totals, programme) => ({
+      usd: totals.usd + programme.totalUSD,
+      htg: totals.htg + programme.totalHTG,
+    }),
+    { usd: 0, htg: 0 },
+  ), [specialProgrammeRows]);
 
   return (
     <div className="space-y-6 pb-12 print:p-0 print:bg-white text-gray-900 dark:text-white">
@@ -667,20 +975,26 @@ export default function StatistiquesPage() {
               className="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#107C41] px-4 text-xs font-medium text-white shadow-theme-xs hover:bg-[#0c5e31] transition-colors"
             >
               <DownloadIcon className="size-4" />
-              <span>Exporter CSV</span>
+              <span>Exporter saison régulière CSV</span>
             </button>
             <button
               onClick={() => exportPaymentsExcel(filteredPayments)}
               className="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#217346] px-4 text-xs font-medium text-white shadow-theme-xs transition-colors hover:bg-[#185c37]"
             >
               <DownloadIcon className="size-4" />
-              <span>Exporter Excel</span>
+              <span>Exporter saison régulière Excel</span>
             </button>
           </div>
         </div>
       </div>
 
       {/* KPI Cards Grid — Corporate TailAdmin Identique au Dashboard */}
+      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+        <span className="rounded-full bg-brand-50 px-3 py-1 text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
+          Saison régulière
+        </span>
+        <span>Les chiffres de cette section excluent les programmes spéciaux.</span>
+      </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 md:gap-6">
         <KpiCardClub
           title="Joueurs actifs"
@@ -826,6 +1140,145 @@ export default function StatistiquesPage() {
         </div>
       </div>
 
+      {/* Rapport distinct des programmes spéciaux */}
+      <section className="space-y-4 rounded-2xl border border-violet-200 bg-violet-50/40 p-5 dark:border-violet-900/60 dark:bg-violet-950/10">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-gray-900 dark:text-white">Programmes spéciaux</h2>
+              <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-bold text-violet-800 dark:bg-violet-900/50 dark:text-violet-200">
+                Rapport indépendant
+              </span>
+            </div>
+            <p className="mt-1 max-w-3xl text-xs text-gray-600 dark:text-gray-400">
+              Les programmes créés sont listés même sans paiement. Les filtres de période et de règlement s’appliquent aux paiements détaillés; les montants des synthèses comptent uniquement les paiements validés.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedProgramme}
+              onChange={(event) => setSelectedProgramme(event.target.value)}
+              className="h-9 rounded-lg border border-gray-300 bg-white px-3 text-xs font-medium text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white"
+              aria-label="Filtrer par programme spécial"
+            >
+              <option value="all">Tous les programmes</option>
+              {specialProgrammeNames.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+            <button
+              type="button"
+              onClick={exportSpecialProgrammesCSV}
+              disabled={specialProgrammeRows.length === 0 && filteredProgrammePayments.length === 0}
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#107C41] px-4 text-xs font-medium text-white transition-colors hover:bg-[#0c5e31] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <DownloadIcon className="size-4" />
+              Exporter CSV
+            </button>
+            <button
+              type="button"
+              onClick={exportSpecialProgrammesExcel}
+              disabled={specialProgrammeRows.length === 0 && filteredProgrammePayments.length === 0}
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#217346] px-4 text-xs font-medium text-white transition-colors hover:bg-[#185c37] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <DownloadIcon className="size-4" />
+              Exporter Excel
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-violet-100 bg-white p-4 dark:border-violet-900/50 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500">Programmes recensés</p>
+            <p className="mt-1 text-xl font-bold text-gray-900 dark:text-white">{specialProgrammeRows.length}</p>
+          </div>
+          <div className="rounded-xl border border-violet-100 bg-white p-4 dark:border-violet-900/50 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500">Reçu en USD (validé)</p>
+            <p className="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">{formatClubCurrency(specialProgrammeTotals.usd, "US")}</p>
+          </div>
+          <div className="rounded-xl border border-violet-100 bg-white p-4 dark:border-violet-900/50 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500">Reçu en HTG (validé)</p>
+            <p className="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">{formatClubCurrency(specialProgrammeTotals.htg, "HTG")}</p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+          <table className="w-full min-w-[900px] text-left text-xs text-gray-600 dark:text-gray-300">
+            <thead className="bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+              <tr>
+                <th className="px-4 py-3">Programme</th>
+                <th className="px-4 py-3">Saison</th>
+                <th className="px-4 py-3">Catégorie</th>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3 text-right">Inscrits</th>
+                <th className="px-4 py-3 text-right">Joueurs payeurs</th>
+                <th className="px-4 py-3 text-right">Paiements validés</th>
+                <th className="px-4 py-3 text-right">USD reçu</th>
+                <th className="px-4 py-3 text-right">HTG reçu</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+              {specialProgrammeRows.length === 0 ? (
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">
+                  Aucun programme spécial ne correspond aux filtres.
+                </td></tr>
+              ) : specialProgrammeRows.map((row) => (
+                <tr key={row.name} className="hover:bg-gray-50 dark:hover:bg-gray-800/30">
+                  <td className="px-4 py-3 font-semibold text-gray-900 dark:text-white">{row.name}</td>
+                  <td className="px-4 py-3">{row.programme?.saison || "—"}</td>
+                  <td className="px-4 py-3">{row.programme?.categorie || "—"}</td>
+                  <td className="px-4 py-3">{row.programme?.date_programme || "—"}</td>
+                  <td className="px-4 py-3 text-right">{row.programme ? row.registeredPlayers : "—"}</td>
+                  <td className="px-4 py-3 text-right">{row.paidPlayerCount}</td>
+                  <td className="px-4 py-3 text-right">{row.paidPaymentCount}</td>
+                  <td className="px-4 py-3 text-right font-semibold text-emerald-600 dark:text-emerald-400">{formatClubCurrency(row.totalUSD, "US")}</td>
+                  <td className="px-4 py-3 text-right font-semibold text-blue-600 dark:text-blue-400">{formatClubCurrency(row.totalHTG, "HTG")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+          <div className="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white">Détail des paiements de programmes spéciaux</h3>
+          </div>
+          <table className="w-full min-w-[850px] text-left text-xs text-gray-600 dark:text-gray-300">
+            <thead className="bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+              <tr>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Programme</th>
+                <th className="px-4 py-3">Joueur</th>
+                <th className="px-4 py-3">N° reçu</th>
+                <th className="px-4 py-3">Type</th>
+                <th className="px-4 py-3">Statut</th>
+                <th className="px-4 py-3 text-right">USD</th>
+                <th className="px-4 py-3 text-right">HTG</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+              {filteredProgrammePayments.length === 0 ? (
+                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">
+                  Aucun paiement spécial pour cette période.
+                </td></tr>
+              ) : filteredProgrammePayments.map((payment) => {
+                const player = players.find((item) => String(item.id) === String(payment.playerId));
+                return (
+                  <tr key={payment.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/30">
+                    <td className="px-4 py-3">{payment.datePaiement || payment.periode}</td>
+                    <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">{getPaymentActivity(payment)}</td>
+                    <td className="px-4 py-3">{player ? [player.prenom, player.nom].filter(Boolean).join(" ") : `Joueur #${payment.playerId}`}</td>
+                    <td className="px-4 py-3 font-mono">{(payment as any).numeroRecu || (payment as any).recuNo || `REC-${payment.id}`}</td>
+                    <td className="px-4 py-3">{getPaymentType(payment)}</td>
+                    <td className="px-4 py-3">{payment.statut === "paid" ? "Payé" : payment.statut === "pending" ? "En attente" : "En retard"}</td>
+                    <td className="px-4 py-3 text-right">{(Number(payment.montantUS) || 0) > 0 ? formatClubCurrency(Number(payment.montantUS), "US") : "—"}</td>
+                    <td className="px-4 py-3 text-right">{(Number(payment.montantHTG) || 0) > 0 ? formatClubCurrency(Number(payment.montantHTG), "HTG") : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Journal des Encaissements par Période */}
       <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs dark:border-gray-800 dark:bg-gray-900">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between border-b border-gray-100 dark:border-gray-800 pb-4">
@@ -901,6 +1354,8 @@ export default function StatistiquesPage() {
                 <tr>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">N° Reçu</th>
+                  <th className="px-4 py-3">Activité</th>
+                  <th className="px-4 py-3">Type de paiement</th>
                   <th className="px-4 py-3">Mode de paiement</th>
                   <th className="px-4 py-3">Montant USD ($)</th>
                   <th className="px-4 py-3">Montant HTG (G)</th>
@@ -909,7 +1364,7 @@ export default function StatistiquesPage() {
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                 {trackingPeriodPayments.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-gray-400 italic">
+                    <td colSpan={7} className="px-4 py-8 text-center text-gray-400 italic">
                       Aucun versement enregistré pour cette période.
                     </td>
                   </tr>
@@ -921,6 +1376,8 @@ export default function StatistiquesPage() {
                       <tr key={payment.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/30 transition-colors">
                         <td className="px-4 py-3 font-medium">{payment.datePaiement || payment.periode}</td>
                         <td className="px-4 py-3 font-mono font-bold text-gray-900 dark:text-white">{(payment as any).numeroRecu || (payment as any).recuNo || `REC-${payment.id}`}</td>
+                        <td className="px-4 py-3">{getPaymentActivity(payment)}</td>
+                        <td className="px-4 py-3">{getPaymentType(payment)}</td>
                         <td className="px-4 py-3 capitalize">{payment.methode || "Standard"}</td>
                         <td className="px-4 py-3 font-bold text-emerald-600 dark:text-emerald-400">
                           {u > 0 ? formatClubCurrency(u, "US") : "-"}
@@ -937,7 +1394,7 @@ export default function StatistiquesPage() {
               {/* Ligne de Totalisation en bas de la table (Bordereau comptable) */}
               <tfoot className="bg-gray-100/90 dark:bg-gray-800 text-gray-900 dark:text-white font-bold text-xs uppercase border-t-2 border-gray-200 dark:border-gray-700">
                 <tr>
-                  <td colSpan={3} className="px-4 py-3 text-right font-black tracking-wider text-gray-700 dark:text-gray-300">TOTAL DE LA PÉRIODE :</td>
+                  <td colSpan={5} className="px-4 py-3 text-right font-black tracking-wider text-gray-700 dark:text-gray-300">TOTAL DE LA PÉRIODE :</td>
                   <td className="px-4 py-3 text-emerald-600 dark:text-emerald-400 font-mono font-extrabold text-sm">{formatClubCurrency(trackingTotalUSD, "US")}</td>
                   <td className="px-4 py-3 text-blue-600 dark:text-blue-400 font-mono font-extrabold text-sm">{formatClubCurrency(trackingTotalHTG, "HTG")}</td>
                 </tr>

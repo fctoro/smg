@@ -52,8 +52,7 @@ export const isUSDDevise = (devise?: string | null): boolean => {
 };
 
 /**
- * Calcule la ventilation monétaire réelle d'un paiement en tenant compte des soldes réglés en HTG.
- * Si un tag [SOLDE_HTG:...] existe, les HTG correspondants sont reclassés en HTG et retirés du montant US.
+ * Retourne le montant réellement reçu dans la devise du paiement, sans inclure sa contre-valeur.
  */
 export const getPaymentRealAmounts = (payment: Payment | any): PaymentRealAmounts => {
   if (!payment) return { realUSD: 0, realHTG: 0, consolidatedUSD: 0, taux: 135 };
@@ -61,10 +60,8 @@ export const getPaymentRealAmounts = (payment: Payment | any): PaymentRealAmount
   const rem = String(payment.remarque || payment.Remarque || "");
   const soldeMatches = [...rem.matchAll(/\[SOLDE_HTG:([\d.]+)_TAUX:([\d.]+)_USD:([\d.]+)\]/g)];
 
-  let soldeHTGSum = 0;
   let soldeUSDSum = 0;
   soldeMatches.forEach((m) => {
-    soldeHTGSum += parseFloat(m[1]) || 0;
     soldeUSDSum += parseFloat(m[3]) || 0;
   });
 
@@ -72,39 +69,14 @@ export const getPaymentRealAmounts = (payment: Payment | any): PaymentRealAmount
   const rawGd = Number(payment.montantHTG ?? payment.MntPayeGd) || 0;
   const rawMontant = Number(payment.montant ?? payment.Montant) || 0;
   const devise = payment.devise || payment.Devise || (rawGd > 0 ? "HTG" : "US");
-
-  let realUSD = 0;
-  let realHTG = 0;
-
-  if (soldeMatches.length > 0) {
-    if (rawUS > 0) {
-      realUSD = Math.max(0, rawUS - soldeUSDSum);
-      realHTG = rawGd + soldeHTGSum;
-    } else if (rawMontant > 0 && isUSDDevise(devise)) {
-      realUSD = Math.max(0, rawMontant - soldeUSDSum);
-      realHTG = rawGd + soldeHTGSum;
-    } else {
-      realUSD = rawUS;
-      realHTG = rawGd + soldeHTGSum;
-    }
-  } else {
-    if (rawUS > 0 && rawGd > 0) {
-      realUSD = rawUS;
-      realHTG = rawGd;
-    } else if (rawGd > 0) {
-      realUSD = 0;
-      realHTG = rawGd;
-    } else if (rawUS > 0) {
-      realUSD = rawUS;
-      realHTG = 0;
-    } else if (devise === "HTG") {
-      realUSD = 0;
-      realHTG = rawMontant;
-    } else {
-      realUSD = rawMontant;
-      realHTG = 0;
-    }
-  }
+  const isHTGPayment = String(devise).trim().toUpperCase() === "HTG";
+  const primaryAmount = rawMontant || (isHTGPayment ? rawGd : rawUS);
+  const realUSD = isHTGPayment
+    ? 0
+    : Math.max(0, primaryAmount - soldeUSDSum);
+  const realHTG = isHTGPayment
+    ? primaryAmount
+    : (soldeMatches.length > 0 ? Math.max(rawGd, soldeMatches.reduce((sum, match) => sum + (parseFloat(match[1]) || 0), 0)) : 0);
 
   const tauxMatch = rem.match(/\[TAUX:\s*([\d.]+)\s*\]/i);
   const taux = Number(payment.taux || payment.TauxChange) || (tauxMatch ? parseFloat(tauxMatch[1]) : 135);
@@ -151,39 +123,43 @@ export const decomposePaymentTransactions = (payments: Payment[], players?: Play
       return;
     }
 
-    // 1. Calculer d'abord la somme des versements ultérieurs
-    let sumVersementsUSD = 0;
-    let sumVersementsHTG = 0;
+    // Les colonnes cumulées conservent la contre-valeur; seules les lignes détaillées
+    // doivent enregistrer le montant dans la devise réellement reçue.
+    let sumVersementsEquivalentUSD = 0;
+    let sumVersementsEquivalentHTG = 0;
 
-    const progMatch = remark.match(/\[PROGRAMME:\s*([^\]]+)\]/i);
-    const progTag = progMatch ? ` [PROGRAMME:${progMatch[1]}]` : "";
+    const reportTags = remark.match(/\[(?:PROGRAMME|PLAN|TOTAL_DUE):[^\]]+\]/gi) || [];
+    const rubrics = remark.match(/\|\s*Rubriques:\s*(.*?)(?=\s+Plan:|$)/i)?.[1];
+    const installmentMetadata = [...reportTags, rubrics ? `Rubriques: ${rubrics.trim()}` : ""]
+      .filter(Boolean)
+      .join(" ");
 
     const parsedVersements = versementMatches.map((m, idx) => {
       const amt = parseFloat(m[1]) || 0;
       const devRaw = (m[2] || "US").toUpperCase();
       const dev: "US" | "HTG" = devRaw.includes("HTG") ? "HTG" : "US";
       const tauxMatch = remark.match(/\[TAUX:\s*([\d.]+)\s*\]/i);
-      const taux = m[3] ? parseFloat(m[3]) : (Number(p.taux || (p as any).TauxChange) || (tauxMatch ? parseFloat(tauxMatch[1]) : 135));
+      const taggedTaux = Number(m[3]) || 0;
+      const taux = taggedTaux > 0
+        ? taggedTaux
+        : (Number(p.taux || (p as any).TauxChange) || (tauxMatch ? parseFloat(tauxMatch[1]) : 135));
       const amtUSD = m[4] ? parseFloat(m[4]) : (dev === "HTG" && taux > 0 ? amt / taux : amt);
       const amtHTG = dev === "HTG" ? amt : (taux > 0 ? amt * taux : 0);
       const vDate = m[5] || (p.datePaiement ? p.datePaiement.split("T")[0] : "");
 
-      if (dev === "HTG") {
-        sumVersementsHTG += amt;
-      } else {
-        sumVersementsUSD += amt;
-      }
+      sumVersementsEquivalentUSD += amtUSD;
+      sumVersementsEquivalentHTG += amtHTG;
 
       return {
         ...p,
         id: `${p.id}-v${idx + 1}` as any,
         montant: amt,
-        montantUS: Math.round(amtUSD * 100) / 100,
-        montantHTG: Math.round(amtHTG * 100) / 100,
+        montantUS: dev === "US" ? Math.round(amt * 100) / 100 : 0,
+        montantHTG: dev === "HTG" ? Math.round(amt * 100) / 100 : 0,
         devise: dev,
         taux: taux > 0 ? taux : undefined,
         datePaiement: vDate,
-        remarque: `Versement solde #${idx + 1} (${vDate})${progTag}`,
+        remarque: `Versement solde #${idx + 1} (${vDate}) ${installmentMetadata}`.trim(),
       };
     });
 
@@ -195,19 +171,27 @@ export const decomposePaymentTransactions = (payments: Payment[], players?: Play
       : (pl?.dateInscription ? pl.dateInscription.split("T")[0] : (p.datePaiement ? p.datePaiement.split("T")[0] : ""));
 
     const realAll = getPaymentRealAmounts(p);
-    const initialUS = Math.max(0, realAll.realUSD - sumVersementsUSD);
-    const initialHTG = Math.max(0, realAll.realHTG - sumVersementsHTG);
-    const initialPrimary = p.devise === "HTG"
-      ? initialHTG
-      : (initialUS > 0 ? initialUS : (p.taux ? initialHTG / p.taux : (initialHTG > 0 && realAll.taux > 0 ? initialHTG / realAll.taux : 0)));
+    const baseDevise: "US" | "HTG" = String(p.devise).toUpperCase() === "HTG" ? "HTG" : "US";
+    const primaryTotal = Number(p.montant) || (
+      baseDevise === "HTG"
+        ? Number(p.montantHTG) || 0
+        : Number(p.montantUS) || 0
+    );
+    const initialPrimary = Math.max(
+      0,
+      primaryTotal - (baseDevise === "HTG" ? sumVersementsEquivalentHTG : sumVersementsEquivalentUSD),
+    );
+    const initialUS = baseDevise === "US" ? initialPrimary : 0;
+    const initialHTG = baseDevise === "HTG" ? initialPrimary : 0;
 
     if (initialUS > 0 || initialHTG > 0 || initialPrimary > 0) {
       result.push({
         ...p,
         id: `${p.id}-init` as any,
-        montant: initialPrimary > 0 ? Math.round(initialPrimary * 100) / 100 : p.montant,
+        montant: Math.round(initialPrimary * 100) / 100,
         montantUS: Math.round(initialUS * 100) / 100,
         montantHTG: Math.round(initialHTG * 100) / 100,
+        devise: baseDevise,
         taux: realAll.taux > 0 ? realAll.taux : undefined,
         datePaiement: initialDate,
         remarque: (p.remarque || "")

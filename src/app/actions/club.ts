@@ -273,7 +273,7 @@ export async function updatePlayerSpecialStatusAdmin(
           allIds = Array.from(
             new Set([
               ...allIds,
-              ...duplicates.map((d: any) => Number(d.EtudiantID)).filter((n) => !isNaN(n) && n > 0),
+              ...duplicates.map((d: any) => Number(d.EtudiantID)).filter((n: number) => !isNaN(n) && n > 0),
             ])
           );
         }

@@ -375,8 +375,10 @@ function PaymentsPageContent() {
 
     const remarkLower = (currentPayment.remarque || "").toLowerCase();
     const playerStatus = (player.statutJoueur || "").toLowerCase().trim();
-    const isBoursier = (playerStatus === "bourse" || playerStatus === "boursier" || remarkLower.includes("[plan:boursier]")) && !playerStatus.includes("demi") && !remarkLower.includes("demi");
-    const isDemiBoursier = playerStatus.includes("demi") || remarkLower.includes("demi-bourse") || remarkLower.includes("demi bourse") || remarkLower.includes("[reduction:half]") || (remarkLower.includes("demi") && !remarkLower.includes("pandemie"));
+    const isSponsored2500 = playerStatus.includes("sponsor") && (playerStatus.includes("2500") || playerStatus.includes("2 500"));
+    const isSponsored100 = playerStatus.includes("sponsor") && !isSponsored2500;
+    const isBoursier = ((playerStatus === "bourse" || playerStatus === "boursier" || remarkLower.includes("[plan:boursier]")) && !playerStatus.includes("demi") && !remarkLower.includes("demi")) || isSponsored100;
+    const isDemiBoursier = playerStatus.includes("demi") || isSponsored2500 || remarkLower.includes("demi-bourse") || remarkLower.includes("demi bourse") || remarkLower.includes("[reduction:half]") || (remarkLower.includes("demi") && !remarkLower.includes("pandemie"));
 
     // Somme cumulée de TOUS les paiements de saison de ce joueur (hors programmes spéciaux)
     const playerPayments = payments.filter((p) => p.playerId === currentPayment.playerId && !p.remarque?.includes("[PROGRAMME:"));
@@ -1916,6 +1918,13 @@ function PaymentsPageContent() {
     const moisMatch = remark?.match(/\[MOIS_PAYES:\s*(\d+)\s*\]/i) || remark?.match(/(\d+)\s*mois/i);
     const restantsMatch = remark?.match(/\[MOIS_RESTANTS:\s*(\d+)\s*\]/i);
     const mois = moisMatch ? moisMatch[1] : null;
+
+    if (remarkLower.includes("sponsor")) {
+      if (remarkLower.includes("2500") || remarkLower.includes("2 500")) {
+        return mois ? `Sponsorisé (${mois}/12 mois)` : "Sponsorisé (2 500 HTG)";
+      }
+      return "Sponsorisé (100%)";
+    }
 
     if (remarkLower.includes("demi")) {
       return mois ? `Demi-bourse (${mois}/12 mois)` : "Demi-bourse (50%)";

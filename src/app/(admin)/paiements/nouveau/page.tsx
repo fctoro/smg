@@ -161,8 +161,9 @@ const applyAutoAdhesionForPlayer = (
   currentPricing: string[],
   options: PricingItem[]
 ): string[] => {
-  const isBoursier = (player.statutJoueur || "").toLowerCase().includes("bourse") && !(player.statutJoueur || "").toLowerCase().includes("demi");
-  const isDemiBoursier = (player.statutJoueur || "").toLowerCase().includes("demi");
+  const sLower = (player.statutJoueur || "").toLowerCase();
+  const isBoursier = (sLower.includes("bourse") && !sLower.includes("demi")) || (sLower.includes("sponsor") && !sLower.includes("2500") && !sLower.includes("2 500"));
+  const isDemiBoursier = sLower.includes("demi") || (sLower.includes("sponsor") && (sLower.includes("2500") || sLower.includes("2 500")));
   if (isBoursier) return currentPricing;
 
   const targetAdhesionId = getAdhesionIdForPlayer(player, options);
@@ -221,7 +222,7 @@ export default function NewPaymentPage() {
   );
   const isBoursierPlayer = useMemo(() => {
     const s = (selectedPlayer?.statutJoueur || "").toLowerCase().trim();
-    return s.includes("bourse") && !s.includes("demi");
+    return (s.includes("bourse") && !s.includes("demi")) || (s.includes("sponsor") && !s.includes("2500") && !s.includes("2 500"));
   }, [selectedPlayer]);
 
   const detectedPastRabais = useMemo(() => {
@@ -624,6 +625,18 @@ export default function NewPaymentPage() {
     }
 
     const statut = status.toLowerCase();
+    if (statut.includes("sponsor")) {
+      if (statut.includes("2500") || statut.includes("2 500")) {
+        return {
+          label: "Sponsorisé (2 500 HTG)",
+          className: `${baseClassName} border-cyan-200 bg-cyan-50 text-cyan-700 dark:border-cyan-500/20 dark:bg-cyan-500/10 dark:text-cyan-400`,
+        };
+      }
+      return {
+        label: "Sponsorisé (100%)",
+        className: `${baseClassName} border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-500/20 dark:bg-teal-500/10 dark:text-teal-400`,
+      };
+    }
     if (statut.includes("demi")) {
       if (statut.includes("2500") || statut.includes("2 500")) {
         return {

@@ -547,15 +547,21 @@ export default function PlayerTable({
                 const pidStr = String(player.id);
                 const finData = playerFinMap.get(pidStr);
                 const playerStatusLower = ((player as any).statutJoueur || "").toLowerCase();
-                const isBoursier = playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi");
-                const isDemiBoursier = playerStatusLower.includes("demi");
+                const isSponsored2500 = playerStatusLower.includes("sponsor") && (playerStatusLower.includes("2500") || playerStatusLower.includes("2 500"));
+                const isSponsored100 = playerStatusLower.includes("sponsor") && !isSponsored2500;
+                const isBoursier = (playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi")) || isSponsored100;
+                const isDemiBoursier = playerStatusLower.includes("demi") || isSponsored2500;
 
                 const displayMontant = finData ? finData.totalPaid : player.cotisationMontant;
                 const displayDevise = finData ? finData.devise : (player.cotisationDevise || "US");
                 const isPaidInFull = finData ? finData.isPaidInFull : player.cotisationStatut === "paid";
                 const hasBalance = finData ? finData.balance > 0 : false;
 
-                const statusLabel = isBoursier
+                const statusLabel = isSponsored100
+                  ? "Sponsorisé (100%)"
+                  : isSponsored2500
+                  ? (isPaidInFull ? "Sponsorisé (Payé)" : hasBalance ? "Sponsorisé (Solde)" : "Sponsorisé (2 500 HTG)")
+                  : isBoursier
                   ? "Boursier"
                   : isDemiBoursier
                   ? (isPaidInFull ? "Demi-bourse (Payé)" : hasBalance ? "Demi-bourse (Solde)" : "Demi-bourse")

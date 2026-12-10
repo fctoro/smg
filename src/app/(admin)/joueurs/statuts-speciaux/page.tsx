@@ -7,6 +7,7 @@ import PageBreadcrumb from "@/components/common/PageBreadCrumb";
 import { useClubData } from "@/context/ClubDataContext";
 import { getPlayerFullName } from "@/lib/club/metrics";
 import { updatePlayerInSupabase } from "@/lib/club/supabase-crud";
+import { updatePlayerSpecialStatusAdmin } from "@/app/actions/club";
 import { Player } from "@/types/club";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmModal } from "@/components/ui/modal/ConfirmModal";
@@ -30,6 +31,7 @@ const DEFAULT_STATUS_OPTIONS = [
   "Bourse",
   "Boursier",
   "Demi-bourse",
+  "Sponsorisé",
   "Joueur spécial",
 ];
 
@@ -52,7 +54,7 @@ export default function StatutsSpeciauxPage() {
   const [showPlayerDropdown, setShowPlayerDropdown] = useState(false);
   const [targetPlayerId, setTargetPlayerId] = useState("");
   const [selectedStatusValue, setSelectedStatusValue] = useState("");
-  const [demiBourseType, setDemiBourseType] = useState<"percent" | "fixed_2500">("percent");
+  const [sponsorType, setSponsorType] = useState<"percent_100" | "fixed_2500">("percent_100");
   const [customStatusInput, setCustomStatusInput] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [playerPendingRemoval, setPlayerPendingRemoval] = useState<Player | null>(null);
@@ -89,15 +91,18 @@ export default function StatutsSpeciauxPage() {
     });
   }, [activePlayers]);
 
-  // Statistics across the 3 categories
+  // Statistics across the categories
   const stats = useMemo(() => {
     let bourse = 0;
     let demiBourse = 0;
+    let sponsorise = 0;
     let joueurSpecial = 0;
 
     playersWithSpecialStatus.forEach((p) => {
       const st = (p.statutJoueur || "").toLowerCase();
-      if (st.includes("demi")) {
+      if (st.includes("sponsor")) {
+        sponsorise++;
+      } else if (st.includes("demi")) {
         demiBourse++;
       } else if (st.includes("bourse") || st.includes("boursier")) {
         bourse++;
@@ -110,6 +115,7 @@ export default function StatutsSpeciauxPage() {
       total: playersWithSpecialStatus.length,
       bourse,
       demiBourse,
+      sponsorise,
       joueurSpecial,
     };
   }, [playersWithSpecialStatus]);
@@ -136,11 +142,13 @@ export default function StatutsSpeciauxPage() {
       const st = (player.statutJoueur || "").toLowerCase();
       let matchesStatus = true;
       if (statusFilter === "bourse") {
-        matchesStatus = st.includes("bourse") && !st.includes("demi");
+        matchesStatus = (st.includes("bourse") || st.includes("boursier")) && !st.includes("demi");
       } else if (statusFilter === "demi-bourse") {
         matchesStatus = st.includes("demi");
+      } else if (statusFilter === "sponsorise") {
+        matchesStatus = st.includes("sponsor");
       } else if (statusFilter === "special") {
-        matchesStatus = !st.includes("demi") && !st.includes("bourse");
+        matchesStatus = !st.includes("demi") && !st.includes("bourse") && !st.includes("boursier") && !st.includes("sponsor");
       }
 
       return matchesSearch && matchesCat && matchesStatus;
@@ -185,13 +193,19 @@ export default function StatutsSpeciauxPage() {
       const currentSt = playerToEdit.statutJoueur || "";
       const currentLower = currentSt.toLowerCase();
 
-      if (currentLower.includes("demi")) {
-        setSelectedStatusValue("Demi-bourse");
+      if (
+        currentLower.includes("sponsor") ||
+        (currentLower.includes("demi") && (currentLower.includes("2500") || currentLower.includes("2 500")))
+      ) {
+        setSelectedStatusValue("Sponsorisé");
         if (currentLower.includes("2500") || currentLower.includes("2 500")) {
-          setDemiBourseType("fixed_2500");
+          setSponsorType("fixed_2500");
         } else {
-          setDemiBourseType("percent");
+          setSponsorType("percent_100");
         }
+        setCustomStatusInput("");
+      } else if (currentLower.includes("demi")) {
+        setSelectedStatusValue("Demi-bourse");
         setCustomStatusInput("");
       } else if (currentLower.includes("bourse") || currentLower.includes("boursier")) {
         setSelectedStatusValue("Bourse");
@@ -213,7 +227,7 @@ export default function StatutsSpeciauxPage() {
       setTargetPlayerId("");
       setPlayerSearchInput("");
       setSelectedStatusValue("Bourse");
-      setDemiBourseType("percent");
+      setSponsorType("percent_100");
       setCustomStatusInput("");
     }
     setIsModalOpen(true);
@@ -225,7 +239,7 @@ export default function StatutsSpeciauxPage() {
     setTargetPlayerId("");
     setPlayerSearchInput("");
     setSelectedStatusValue("");
-    setDemiBourseType("percent");
+    setSponsorType("percent_100");
     setCustomStatusInput("");
   };
 
@@ -239,8 +253,14 @@ export default function StatutsSpeciauxPage() {
     let finalStatus = "";
     if (selectedStatusValue === "custom") {
       finalStatus = customStatusInput.trim();
+      if (!finalStatus) {
+        alert("Veuillez préciser le statut personnalisé.");
+        return;
+      }
+    } else if (selectedStatusValue === "Sponsorisé") {
+      finalStatus = sponsorType === "fixed_2500" ? "Sponsorisé (2500 HTG)" : "Sponsorisé (100%)";
     } else if (selectedStatusValue === "Demi-bourse") {
-      finalStatus = demiBourseType === "fixed_2500" ? "Demi-bourse (2500 HTG)" : "Demi-bourse (50%)";
+      finalStatus = "Demi-bourse (50%)";
     } else {
       finalStatus = selectedStatusValue.trim();
     }
@@ -248,17 +268,30 @@ export default function StatutsSpeciauxPage() {
     setIsSaving(true);
     try {
       const target = players.find((p) => p.id === finalPlayerId);
-      const pIds = target?.playerIds || [finalPlayerId];
-      await updatePlayerInSupabase(finalPlayerId, { statutJoueur: finalStatus, playerIds: pIds });
+      const pIds = target?.playerIds && target.playerIds.length > 0 ? target.playerIds : [finalPlayerId];
+
+      let saved = false;
+      try {
+        const res = await updatePlayerSpecialStatusAdmin(pIds, finalStatus);
+        if (res?.success) {
+          saved = true;
+        }
+      } catch (actionErr) {
+        console.warn("Erreur updatePlayerSpecialStatusAdmin, tentative fallback:", actionErr);
+      }
+
+      if (!saved) {
+        await updatePlayerInSupabase(finalPlayerId, { statutJoueur: finalStatus, playerIds: pIds });
+      }
 
       setPlayers((prev) =>
         prev.map((p) => (p.id === finalPlayerId ? { ...p, statutJoueur: finalStatus, playerIds: pIds } : p))
       );
 
       handleCloseModal();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      alert("Erreur lors de la mise à jour du statut du joueur.");
+      alert(`Erreur lors de la mise à jour du statut du joueur : ${err?.message || "Veuillez réessayer."}`);
     } finally {
       setIsSaving(false);
     }
@@ -272,10 +305,23 @@ export default function StatutsSpeciauxPage() {
 
     try {
       const pIds = (playerPendingRemoval as any).playerIds || [playerPendingRemoval.id];
-      await updatePlayerInSupabase(playerPendingRemoval.id, { 
-        statutJoueur: "Normal",
-        playerIds: pIds,
-      } as any);
+      let removed = false;
+      try {
+        const res = await updatePlayerSpecialStatusAdmin(pIds, "Normal");
+        if (res?.success) {
+          removed = true;
+        }
+      } catch (actionErr) {
+        console.warn("Erreur updatePlayerSpecialStatusAdmin suppression, tentative fallback:", actionErr);
+      }
+
+      if (!removed) {
+        await updatePlayerInSupabase(playerPendingRemoval.id, {
+          statutJoueur: "Normal",
+          playerIds: pIds,
+        } as any);
+      }
+
       setPlayers((prev) =>
         prev.map((p) => (p.id === playerPendingRemoval.id ? { ...p, statutJoueur: "Normal" } : p))
       );
@@ -294,6 +340,21 @@ export default function StatutsSpeciauxPage() {
       return (
         <span className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-400 border border-gray-200 dark:border-gray-700">
           {status}
+        </span>
+      );
+    }
+
+    if (stLower.includes("sponsor")) {
+      if (stLower.includes("2500") || stLower.includes("2 500")) {
+        return (
+          <span className="inline-flex items-center rounded-full bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-500/20">
+            Sponsorisé (2 500 HTG)
+          </span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-700 dark:bg-teal-500/10 dark:text-teal-400 border border-teal-200 dark:border-teal-500/20">
+          Sponsorisé (100%)
         </span>
       );
     }
@@ -339,7 +400,7 @@ export default function StatutsSpeciauxPage() {
             Liste des Joueurs à Statut Spécial
           </h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Gestion des 3 catégories de statuts : Bourse (100%), Demi-bourse (50%) et Joueurs spéciaux.
+            Gestion des statuts spéciaux : Bourse (100%), Demi-bourse (50%), Sponsorisé (100% ou 2 500 HTG) et Joueurs spéciaux.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -361,8 +422,8 @@ export default function StatutsSpeciauxPage() {
         </div>
       </div>
 
-      {/* KPI Cards: Total joueur + 3 Categories (Bourse, Demi-bourse, Joueurs spéciaux) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* KPI Cards: Total joueur + Categories */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {/* Card 1: Total joueur */}
         <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]">
           <div className="flex items-center justify-between">
@@ -408,7 +469,22 @@ export default function StatutsSpeciauxPage() {
           </p>
         </div>
 
-        {/* Card 4: Joueurs spéciaux */}
+        {/* Card 4: Sponsorisé */}
+        <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-gray-500 dark:text-gray-400">
+              Sponsorisé
+            </span>
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-400">
+              <DollarLineIcon />
+            </div>
+          </div>
+          <p className="mt-3 text-2xl font-bold text-teal-600 dark:text-teal-400">
+            {stats.sponsorise} <span className="text-xs font-normal text-gray-500">joueurs</span>
+          </p>
+        </div>
+
+        {/* Card 5: Joueurs spéciaux */}
         <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-gray-500 dark:text-gray-400">
@@ -463,12 +539,13 @@ export default function StatutsSpeciauxPage() {
             </select>
           </div>
 
-          {/* 3 Categories Status Tabs */}
+          {/* Categories Status Tabs */}
           <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-gray-100 p-1 dark:bg-gray-800">
             {[
               { id: "all", label: "Tous" },
               { id: "bourse", label: "Bourse" },
               { id: "demi-bourse", label: "Demi-bourse" },
+              { id: "sponsorise", label: "Sponsorisé" },
               { id: "special", label: "Joueurs spéciaux" },
             ].map((tab) => (
               <button
@@ -696,40 +773,41 @@ export default function StatutsSpeciauxPage() {
               className={selectClassName}
             >
               <option value="Bourse">Bourse (100%)</option>
-              <option value="Demi-bourse">Demi-bourse</option>
+              <option value="Demi-bourse">Demi-bourse (50%)</option>
+              <option value="Sponsorisé">Sponsorisé</option>
               <option value="Joueur spécial">Joueur spécial</option>
               <option value="custom">Autre (Personnalisé)</option>
             </select>
           </div>
 
-          {/* Sub-options for Demi-bourse (Radio Buttons) */}
-          {selectedStatusValue === "Demi-bourse" && (
-            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900/50 dark:bg-blue-950/20 space-y-3">
-              <label className="block text-xs font-semibold uppercase tracking-wider text-blue-900 dark:text-blue-300">
-                Type de demi-bourse :
+          {/* Sub-options for Sponsorisé (Radio Buttons) */}
+          {selectedStatusValue === "Sponsorisé" && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 dark:border-teal-900/50 dark:bg-teal-950/20 space-y-3">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-teal-900 dark:text-teal-300">
+                Option Sponsorisé :
               </label>
               <div className="space-y-2.5">
                 <label className="flex items-center gap-3 cursor-pointer text-sm font-medium text-gray-800 dark:text-gray-200">
                   <input
                     type="radio"
-                    name="demiBourseType"
-                    value="percent"
-                    checked={demiBourseType === "percent"}
-                    onChange={() => setDemiBourseType("percent")}
+                    name="sponsorType"
+                    value="percent_100"
+                    checked={sponsorType === "percent_100"}
+                    onChange={() => setSponsorType("percent_100")}
                     className="h-4 w-4 text-brand-500 focus:ring-brand-400 cursor-pointer"
                   />
-                  <span><strong>50%</strong> (Réduction de 50% sur la cotisation)</span>
+                  <span><strong>100%</strong> (Exonération complète sur la cotisation)</span>
                 </label>
                 <label className="flex items-center gap-3 cursor-pointer text-sm font-medium text-gray-800 dark:text-gray-200">
                   <input
                     type="radio"
-                    name="demiBourseType"
+                    name="sponsorType"
                     value="fixed_2500"
-                    checked={demiBourseType === "fixed_2500"}
-                    onChange={() => setDemiBourseType("fixed_2500")}
+                    checked={sponsorType === "fixed_2500"}
+                    onChange={() => setSponsorType("fixed_2500")}
                     className="h-4 w-4 text-brand-500 focus:ring-brand-400 cursor-pointer"
                   />
-                  <span><strong>2 500 HTG / mois</strong> (Montant fixe mensuel)</span>
+                  <span><strong>Paiement de 2 500 HTG / mois</strong> (Montant fixe mensuel)</span>
                 </label>
               </div>
             </div>

@@ -227,6 +227,99 @@ export async function upsertPlayerStatusAdmin(etudiantId: number | string | (num
   return { success: true };
 }
 
+export async function updatePlayerSpecialStatusAdmin(
+  etudiantId: number | string | (number | string)[],
+  status: string
+) {
+  if (!supabaseAdmin) return { success: false, error: "Service role Supabase indisponible." };
+
+  const idList = Array.isArray(etudiantId) ? etudiantId : [etudiantId];
+  const targetIds: number[] = [];
+  for (const rawId of idList) {
+    const numId = Number(String(rawId).replace(/\D/g, ""));
+    if (!isNaN(numId) && numId > 0) targetIds.push(numId);
+  }
+
+  if (targetIds.length === 0) {
+    return { success: false, error: "Identifiant joueur invalide." };
+  }
+
+  const normalizedStatus = (status || "").trim();
+  const finalSt =
+    !normalizedStatus ||
+    normalizedStatus.toLowerCase() === "normal" ||
+    normalizedStatus.toLowerCase() === "aucun" ||
+    normalizedStatus.toLowerCase() === "standard"
+      ? "Normal"
+      : normalizedStatus;
+
+  let allIds = [...targetIds];
+  if (targetIds.length === 1) {
+    try {
+      const { data: currentStudent } = await supabaseAdmin
+        .from("tblEtudiants")
+        .select("Nom, Prenom")
+        .eq("EtudiantID", targetIds[0])
+        .maybeSingle();
+
+      if (currentStudent?.Nom && currentStudent?.Prenom) {
+        const { data: duplicates } = await supabaseAdmin
+          .from("tblEtudiants")
+          .select("EtudiantID")
+          .ilike("Nom", currentStudent.Nom.trim())
+          .ilike("Prenom", currentStudent.Prenom.trim());
+
+        if (duplicates && duplicates.length > 0) {
+          allIds = Array.from(
+            new Set([
+              ...allIds,
+              ...duplicates.map((d: any) => Number(d.EtudiantID)).filter((n) => !isNaN(n) && n > 0),
+            ])
+          );
+        }
+      }
+    } catch {
+      // Ignore duplicate lookup errors
+    }
+  }
+
+  let statusTableOk = false;
+  let lastError: string | null = null;
+
+  for (const numId of allIds) {
+    const { error } = await supabaseAdmin
+      .from("player_status")
+      .upsert(
+        {
+          player_id: numId,
+          status: finalSt,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "player_id" }
+      );
+    if (!error) {
+      statusTableOk = true;
+    } else {
+      lastError = error.message;
+    }
+  }
+
+  const { error: etudiantError } = await supabaseAdmin
+    .from("tblEtudiants")
+    .update({ StatutJoueur: finalSt })
+    .in("EtudiantID", allIds);
+
+  if (etudiantError) {
+    lastError = etudiantError.message;
+  }
+
+  if (statusTableOk || !etudiantError) {
+    return { success: true, status: finalSt };
+  }
+
+  return { success: false, error: lastError || "Erreur lors de la mise à jour du statut." };
+}
+
 export async function softDeletePlayerAdmin(etudiantId: number) {
   if (!supabaseAdmin) {
     return { success: false, error: "Service role Supabase indisponible." };

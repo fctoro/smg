@@ -263,7 +263,7 @@ export const updatePlayerInSupabase = async (playerId: string, data: Partial<Pla
   const { updatePlayerAdmin } = await import("@/app/actions/club");
   const result = await updatePlayerAdmin(targetIds, updatePayload);
 
-  if (!result.success) {
+  if (!result?.success) {
     console.warn("Mise à jour via server action échouée, tentative fallback client :", result.error);
     if (supabase) {
       let fallbackPayload = { ...updatePayload };

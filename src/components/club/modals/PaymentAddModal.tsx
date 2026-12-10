@@ -174,8 +174,9 @@ const applyAutoAdhesionForPlayer = (
   currentPricing: string[],
   options: PricingItem[]
 ): string[] => {
-  const isBoursier = (player.statutJoueur || "").toLowerCase().includes("bourse") && !(player.statutJoueur || "").toLowerCase().includes("demi");
-  const isDemiBoursier = (player.statutJoueur || "").toLowerCase().includes("demi");
+  const sLower = (player.statutJoueur || "").toLowerCase();
+  const isBoursier = (sLower.includes("bourse") && !sLower.includes("demi")) || (sLower.includes("sponsor") && !sLower.includes("2500") && !sLower.includes("2 500"));
+  const isDemiBoursier = sLower.includes("demi") || (sLower.includes("sponsor") && (sLower.includes("2500") || sLower.includes("2 500")));
   if (isBoursier || isDemiBoursier) return currentPricing;
 
   const targetAdhesionId = getAdhesionIdForPlayer(player, options);
@@ -361,8 +362,10 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
 
   const handleSubmit = async () => {
     const playerStatusLower = (selectedPlayer?.statutJoueur || "").toLowerCase();
-    const isBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi"));
-    const isDemiBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && playerStatusLower.includes("demi"));
+    const isSponsoredPlayer = playerStatusLower.includes("sponsor");
+    const isSponsored2500Player = isSponsoredPlayer && (playerStatusLower.includes("2500") || playerStatusLower.includes("2 500"));
+    const isBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && ((playerStatusLower.includes("bourse") && !playerStatusLower.includes("demi")) || (isSponsoredPlayer && !isSponsored2500Player)));
+    const isDemiBoursierPlayer = !selectedProgrammeNom && !!(selectedPlayer && (playerStatusLower.includes("demi") || isSponsored2500Player));
     const isDemiBoursier2500Player = !!(isDemiBoursierPlayer && (playerStatusLower.includes("2500") || playerStatusLower.includes("2 500")));
 
     if (!playerId || !periode) {
@@ -394,7 +397,7 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
       const plan = isBoursierPlayer || selectedProgrammeNom
         ? null
         : isDemiBoursierPlayer
-          ? { id: "mensuel", plan: "Mensuel", modalites: isDemiBoursier2500Player ? "Demi-bourse (2 500 HTG)" : "Demi-bourse (50%)", montantFCToro: isDemiBoursier2500Player ? 25 : 77.5, montantTIToro: isDemiBoursier2500Player ? 25 : 57.5, avantage: isDemiBoursier2500Player ? "Demi-bourse (2 500 HTG)" : "Demi-bourse (50%)", nombreVersements: 12 }
+          ? { id: "mensuel", plan: "Mensuel", modalites: isDemiBoursier2500Player ? (isSponsoredPlayer ? "Sponsorisé (2 500 HTG)" : "Demi-bourse (2 500 HTG)") : "Demi-bourse (50%)", montantFCToro: isDemiBoursier2500Player ? 25 : 77.5, montantTIToro: isDemiBoursier2500Player ? 25 : 57.5, avantage: isDemiBoursier2500Player ? (isSponsoredPlayer ? "Sponsorisé (2 500 HTG)" : "Demi-bourse (2 500 HTG)") : "Demi-bourse (50%)", nombreVersements: 12 }
           : paymentPlans.find((item) => item.id === selectedPlan);
       const nonAdhesionSum = selectedPricingItems
         .filter((item) => !item.estAdhesion && item.id !== "adhesion-fc" && item.id !== "adhesion-ti")
@@ -456,10 +459,10 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
             ? `[STATUT:${statut.toUpperCase()}]${rabaisMarker}${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`
             : `${adhesionCode ? `[ADHESION:${adhesionCode}] ` : ""}[PLAN:${selectedPlan ? selectedPlan.toUpperCase() : "AUCUN"}]${(selectedPlan === "mensuel" ? ` [MOIS_PAYES:${actualMonthsCount}] [MOIS_NOMS:${coveredSeasonMonths.join(",")}]` : "")} [STATUT:${statut.toUpperCase()}]${rabaisMarker}${tauxMarker} [TOTAL_DUE:${Number(totalDueInUSD).toFixed(2)}]`;
       const adhesionLabel = isBoursierPlayer && !selectedProgrammeNom
-        ? "Bourse (Montant défini)"
+        ? (isSponsoredPlayer ? "Sponsorisé (100% • Montant défini)" : "Bourse (Montant défini)")
         : isDemiBoursierPlayer && !selectedProgrammeNom
           ? (isDemiBoursier2500Player
-              ? `Demi-bourse: ${actualMonthsCount} mois (${coveredMonthsLabel}) × 2,500 HTG (Reste: ${actualRemainingMonths} mois)${taux > 0 ? ` • $${((actualMonthsCount * 2500) / taux).toFixed(2)} USD` : ""}`
+              ? `${isSponsoredPlayer ? "Sponsorisé" : "Demi-bourse"}: ${actualMonthsCount} mois (${coveredMonthsLabel}) × 2,500 HTG (Reste: ${actualRemainingMonths} mois)${taux > 0 ? ` • $${((actualMonthsCount * 2500) / taux).toFixed(2)} USD` : ""}`
               : `Demi-bourse: ${actualMonthsCount} mois (${coveredMonthsLabel}) × $${demiMonthlyUSD.toFixed(2)} (50%) (Reste: ${actualRemainingMonths} mois)${taux > 0 ? ` • ${Math.round(demiMonthlyUSD * taux).toLocaleString()} HTG/mois` : ""}`)
           : (!selectedProgrammeNom && selectedAdhesionItem ? (isTiToro ? "Adhésion: TI TORO" : "Adhésion: FC TORO") : "");
       const progLabel = selectedProgrammeNom ? `Programme: ${selectedProgrammeNom}` : "";
@@ -709,8 +712,10 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
       return 0;
     }
 
-    const isDemi = (selectedPlayer?.statutJoueur || "").toLowerCase().includes("demi");
-    const isDemi2500 = isDemi && ((selectedPlayer?.statutJoueur || "").toLowerCase().includes("2500") || (selectedPlayer?.statutJoueur || "").toLowerCase().includes("2 500"));
+    const sLower = (selectedPlayer?.statutJoueur || "").toLowerCase();
+    const isSponsored2500 = sLower.includes("sponsor") && (sLower.includes("2500") || sLower.includes("2 500"));
+    const isDemi = sLower.includes("demi") || isSponsored2500;
+    const isDemi2500 = isDemi && (sLower.includes("2500") || sLower.includes("2 500"));
     if (isDemi) {
       const nonAdhesionSum = selectedPricingItems
         .filter((item) => !item.estAdhesion && item.id !== "adhesion-fc" && item.id !== "adhesion-ti")
@@ -836,13 +841,13 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
   const isBoursier = useMemo(() => {
     if (selectedProgrammeNom) return false;
     const s = (selectedPlayer?.statutJoueur || "").toLowerCase();
-    return s.includes("bourse") && !s.includes("demi");
+    return (s.includes("bourse") && !s.includes("demi")) || (s.includes("sponsor") && !s.includes("2500") && !s.includes("2 500"));
   }, [selectedPlayer, selectedProgrammeNom]);
 
   const isDemiBoursier = useMemo(() => {
     if (selectedProgrammeNom) return false;
     const s = (selectedPlayer?.statutJoueur || "").toLowerCase();
-    return s.includes("demi");
+    return s.includes("demi") || (s.includes("sponsor") && (s.includes("2500") || s.includes("2 500")));
   }, [selectedPlayer, selectedProgrammeNom]);
 
   // Extraction des mois déjà payés par le joueur dans ses paiements passés
@@ -988,6 +993,19 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
     }
 
     const normalizedStatus = status.toLowerCase();
+
+    if (normalizedStatus.includes("sponsor")) {
+      if (normalizedStatus.includes("2500") || normalizedStatus.includes("2 500")) {
+        return {
+          label: "Sponsorisé (2 500 HTG)",
+          className: `${baseClassName} border-cyan-200 bg-cyan-50 text-cyan-700 dark:border-cyan-500/20 dark:bg-cyan-500/10 dark:text-cyan-400`,
+        };
+      }
+      return {
+        label: "Sponsorisé (100%)",
+        className: `${baseClassName} border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-500/20 dark:bg-teal-500/10 dark:text-teal-400`,
+      };
+    }
 
     if (normalizedStatus.includes("demi")) {
       if (normalizedStatus.includes("2500") || normalizedStatus.includes("2 500")) {
@@ -1771,7 +1789,9 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
               <div className="md:col-span-2 rounded-xl border-2 border-emerald-300/90 bg-emerald-50/70 p-4 shadow-sm dark:border-emerald-700/60 dark:bg-emerald-950/20">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h4 className="text-sm font-extrabold text-emerald-900 dark:text-emerald-300 uppercase tracking-wide">
-                    Joueur Boursier (100%) — Montant à définir
+                    {(selectedPlayer?.statutJoueur || "").toLowerCase().includes("sponsor")
+                      ? "Joueur Sponsorisé (100%) — Montant à définir"
+                      : "Joueur Boursier (100%) — Montant à définir"}
                   </h4>
                   <span className="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-2.5 py-0.5 text-xs font-semibold dark:bg-emerald-900/50 dark:text-emerald-200 dark:border-emerald-700">
                     Bourse accordée • Montant fixé librement par l'administration
@@ -1854,7 +1874,11 @@ export function PaymentAddModal({ isOpen, onClose, initialPlayerId, initialProgr
               <div className="md:col-span-2 rounded-xl border-2 border-slate-300/90 bg-slate-100/90 p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900/60">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h4 className="text-sm font-extrabold uppercase tracking-wide text-slate-900 dark:text-white">
-                    {isDemiBoursier2500 ? "Tarif Demi-bourse (2 500 HTG / mois)" : "Tarif Demi-bourse (50% du montant mensuel)"}
+                    {isDemiBoursier2500
+                      ? ((selectedPlayer?.statutJoueur || "").toLowerCase().includes("sponsor")
+                          ? "Tarif Sponsorisé (2 500 HTG / mois)"
+                          : "Tarif Demi-bourse (2 500 HTG / mois)")
+                      : "Tarif Demi-bourse (50% du montant mensuel)"}
                   </h4>
                   <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="inline-flex items-center rounded-full bg-slate-200 text-slate-800 border border-slate-300 px-2.5 py-0.5 text-xs font-semibold dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600">

@@ -398,9 +398,11 @@ export async function generateReceiptPDFBase64(
     : rawHistory.filter((p: any) => !extractProgrammeFromRemark(p.remarque));
 
   const playerStatus = (player.statutJoueur || "").toLowerCase().trim();
-  const isBoursierReceipt = !targetProg && (playerStatus === "bourse" || playerStatus === "boursier" ||
+  const isSponsored2500Receipt = playerStatus.includes("sponsor") && (playerStatus.includes("2500") || playerStatus.includes("2 500"));
+  const isSponsored100Receipt = playerStatus.includes("sponsor") && !isSponsored2500Receipt;
+  const isBoursierReceipt = !targetProg && (playerStatus === "bourse" || playerStatus === "boursier" || isSponsored100Receipt ||
     paymentHistory.some((p: any) => (p.remarque || "").toLowerCase().includes("[plan:boursier]")));
-  const isDemiBoursierReceipt = !targetProg && (playerStatus.includes("demi") ||
+  const isDemiBoursierReceipt = !targetProg && (playerStatus.includes("demi") || isSponsored2500Receipt ||
     paymentHistory.some((p: any) => {
       const rem = (p.remarque || "").toLowerCase();
       return rem.includes("demi-bourse") || rem.includes("demi bourse") || rem.includes("[reduction:half]") || rem.includes("[statut:demi-bourse]");

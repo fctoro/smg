@@ -27,8 +27,10 @@ const computePaymentBalance = (p: any, player?: any): { balance: number; devise:
 
   const remarkLower = (p.remarque || "").toLowerCase();
   const playerStatus = ((player as any)?.statutJoueur || "").toLowerCase().trim();
-  const isBoursier = (playerStatus === "bourse" || playerStatus === "boursier" || remarkLower.includes("[plan:boursier]")) && !playerStatus.includes("demi") && !remarkLower.includes("demi");
-  const isDemiBoursier = playerStatus.includes("demi") || remarkLower.includes("demi-bourse") || remarkLower.includes("demi bourse") || remarkLower.includes("[reduction:half]") || (remarkLower.includes("demi") && !remarkLower.includes("pandemie"));
+  const isSponsored2500 = playerStatus.includes("sponsor") && (playerStatus.includes("2500") || playerStatus.includes("2 500"));
+  const isSponsored100 = playerStatus.includes("sponsor") && !isSponsored2500;
+  const isBoursier = ((playerStatus === "bourse" || playerStatus === "boursier" || remarkLower.includes("[plan:boursier]")) && !playerStatus.includes("demi") && !remarkLower.includes("demi")) || isSponsored100;
+  const isDemiBoursier = playerStatus.includes("demi") || isSponsored2500 || remarkLower.includes("demi-bourse") || remarkLower.includes("demi bourse") || remarkLower.includes("[reduction:half]") || (remarkLower.includes("demi") && !remarkLower.includes("pandemie"));
 
   const amountPaid = Number(p.montant) || 0;
 
@@ -352,7 +354,7 @@ export default function PlayerDetailsPage() {
                 {finSummary.isBoursier ? (
                   <>
                     <p className="mt-2 text-sm font-semibold text-purple-600 dark:text-purple-400">
-                      🎓 Boursier (2,500 HTG / mois)
+                      🎓 {(player as any)?.statutJoueur?.toLowerCase().includes("sponsor") ? "Sponsorisé (2 500 HTG / mois)" : "Boursier (2 500 HTG / mois)"}
                     </p>
                     <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">
                       Total versé : <span className="font-semibold text-gray-900 dark:text-white">{formatClubCurrency(finSummary.totalPaidUSD, "HTG")}</span>

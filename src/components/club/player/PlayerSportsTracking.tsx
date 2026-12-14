@@ -5,11 +5,11 @@ import { supabase } from "@/lib/supabaseClient";
 import { getCurrentSeason } from "@/lib/club/season";
 import { useClubData } from "@/context/ClubDataContext";
 import { Modal } from "@/components/ui/modal";
-import { U8EvaluationData, parseEvaluationComments } from "@/types/evaluation";
+import { FullEvaluationData, U8EvaluationData, parseEvaluationComments } from "@/types/evaluation";
 import { OfficialEvaluationSheet } from "@/components/club/evaluations/OfficialEvaluationSheet";
 import { useUserRole } from "@/context/UserRoleContext";
-import { useConfirm } from "@/hooks/useConfirm";
 import { getPlayerFullName } from "@/lib/club/metrics";
+import { CoachPlayerEvaluationModal } from "@/components/club/modals/CoachPlayerEvaluationModal";
 
 interface PlayerSportsTrackingProps {
   playerId: string;
@@ -29,43 +29,33 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedEvaluation, setSelectedEvaluation] = useState<U8EvaluationData | null>(null);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
+  const [editingEvaluationData, setEditingEvaluationData] = useState<FullEvaluationData | null>(null);
   const [isAllDrawerOpen, setIsAllDrawerOpen] = useState(false);
   const { isAdmin } = useUserRole();
-  const { confirm, ConfirmComponent } = useConfirm();
-
   const handleDeleteEvaluation = (evaluationId: string) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !window.confirm("Supprimer definitivement cette fiche d'evaluation ? Cette action est irreversible.")) return;
 
-    confirm({
-      title: "Supprimer la fiche d'évaluation",
-      message: "Voulez-vous vraiment supprimer définitivement cette fiche d'évaluation ? Cette action est irréversible.",
-      isDestructive: true,
-      confirmText: "Supprimer",
-      cancelText: "Annuler",
-      onConfirm: async () => {
-        try {
-          const { error } = await supabase
-            .from("player_evaluations")
-            .delete()
-            .eq("id", evaluationId);
+    void (async () => {
+      const { data, error } = await supabase
+        .from("player_evaluations")
+        .delete()
+        .eq("id", evaluationId)
+        .select("id")
+        .maybeSingle();
 
-          if (error) {
-            console.error("Erreur suppression évaluation:", error);
-            alert("Erreur lors de la suppression de la fiche d'évaluation.");
-            return;
-          }
+      if (error || !data) {
+        console.error("Erreur suppression evaluation:", error);
+        window.alert(error?.message || "La fiche n'a pas ete supprimee. Verifiez vos droits de modification.");
+        return;
+      }
 
-          setEvaluations((prev) => prev.filter((item) => item.id !== evaluationId));
-
-          if (selectedRecordId === evaluationId) {
-            setSelectedEvaluation(null);
-            setSelectedRecordId(null);
-          }
-        } catch (err) {
-          console.error("Erreur suppression évaluation:", err);
-        }
-      },
-    });
+      setEvaluations((previous) => previous.filter((item) => item.id !== evaluationId));
+      if (selectedRecordId === evaluationId) {
+        setSelectedEvaluation(null);
+        setSelectedRecordId(null);
+      }
+    })();
   };
   const [filterSeason, setFilterSeason] = useState("");
   const [filterDate, setFilterDate] = useState("");
@@ -189,6 +179,45 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
   }, [playerId, categoryPlayerIds.join(",")]);
 
   // Statistics for Entraînements (Filtered by selectedSeason)
+  // Keep the superadmin tracking view and any open sheet in sync with coach edits.
+  useEffect(() => {
+    let active = true;
+    const refreshEvaluations = async () => {
+      const { data, error } = await supabase
+        .from("player_evaluations")
+        .select("*")
+        .eq("player_id", playerId)
+        .order("evaluation_date", { ascending: false });
+
+      if (!active || error || !data) return;
+      setEvaluations(data);
+      if (selectedRecordId) {
+        const selected = data.find((evaluation) => evaluation.id === selectedRecordId);
+        if (selected) setSelectedEvaluation(parseEvaluationComments(selected.comments));
+        else {
+          setSelectedEvaluation(null);
+          setSelectedRecordId(null);
+        }
+      }
+    };
+
+    const channel = supabase
+      .channel(`player-evaluations-${playerId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "player_evaluations", filter: `player_id=eq.${playerId}` },
+        refreshEvaluations
+      )
+      .subscribe();
+
+    window.addEventListener("focus", refreshEvaluations);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshEvaluations);
+      void supabase.removeChannel(channel);
+    };
+  }, [playerId, selectedRecordId]);
+
   const trainingStats = React.useMemo(() => {
     let trainingAtts = rawAttendances.filter(
       (a) => a.event_type === "Entraînement"
@@ -997,6 +1026,11 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
               showPdgSignature={true} // Visible for SuperAdmin & Print!
               isAdmin={isAdmin}
               onDelete={isAdmin && selectedRecordId ? () => handleDeleteEvaluation(selectedRecordId) : undefined}
+              onEdit={isAdmin && selectedRecordId ? () => {
+                setEditingEvaluationData(selectedEvaluation);
+                setSelectedEvaluation(null);
+                setEditingRecordId(selectedRecordId);
+              } : undefined}
               onClose={() => {
                 setSelectedEvaluation(null);
                 setSelectedRecordId(null);
@@ -1006,7 +1040,33 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
         </Modal>
       )}
 
-      <ConfirmComponent />
+      <CoachPlayerEvaluationModal
+        key={editingRecordId || "no-evaluation-edit"}
+        isOpen={!!editingRecordId}
+        onClose={() => {
+          setEditingRecordId(null);
+          setEditingEvaluationData(null);
+        }}
+        player={allPlayers.find((item) => item.id === playerId) || null}
+        initialEvaluationId={editingRecordId}
+        initialEvaluationData={editingEvaluationData}
+        onSuccess={async () => {
+          const { data } = await supabase
+            .from("player_evaluations")
+            .select("*")
+            .eq("player_id", playerId)
+            .order("evaluation_date", { ascending: false });
+          if (data) {
+            setEvaluations(data);
+            const updated = data.find((evaluation) => evaluation.id === editingRecordId);
+            if (updated) {
+              setSelectedRecordId(updated.id);
+              setSelectedEvaluation(parseEvaluationComments(updated.comments));
+            }
+          }
+        }}
+      />
+
     </div>
   );
 };

@@ -60,6 +60,7 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
   const [evalSuccessMessage, setEvalSuccessMessage] = useState<string | null>(null);
   const [playerMatchCounts, setPlayerMatchCounts] = useState<Map<string, number>>(new Map());
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isSharingReport, setIsSharingReport] = useState(false);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -270,8 +271,6 @@ export default function CoachPlayersPage({ initialTab }: CoachPlayersPageProps =
     const csvContent = convertRostersToCSV([roster], playersMap);
     downloadCSV(csvContent, `Effectif_${roster.nom}.csv`);
   };
-
-  const [isSharingReport, setIsSharingReport] = useState(false);
 
   const handleQuickShare = async (roster: Effectif) => {
     setIsSharingReport(true);

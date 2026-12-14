@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { FullEvaluationData, EvaluationFormType } from "@/types/evaluation";
 
 interface OfficialEvaluationSheetProps {
   data: FullEvaluationData;
   showPdgSignature?: boolean; // True for SuperAdmin view and official print
   onClose?: () => void;
+  onEdit?: () => void;
   isAdmin?: boolean;
   onDelete?: () => void;
 }
@@ -22,10 +23,12 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
   data,
   showPdgSignature = true,
   onClose,
+  onEdit,
   isAdmin = false,
   onDelete,
 }) => {
   const printRef = useRef<HTMLDivElement>(null);
+  const [isActionsOpen, setIsActionsOpen] = useState(false);
 
   const handlePrint = () => {
     const printContent = document.getElementById("printable-evaluation-sheet");
@@ -159,44 +162,62 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
   return (
     <div className="space-y-4">
       {/* Top Action Bar (hidden in print) */}
-      <div className="flex items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-gray-200 shadow-xs print:hidden">
+      <div className="flex items-end justify-between gap-3 py-2 print:hidden">
         <div>
           <h4 className="font-bold text-gray-900 text-sm">
-            {formTitle} — {data.header?.playerName || "Joueur"}
+            {data.header?.playerName || "Joueur"}
           </h4>
-          <p className="text-xs text-gray-500">
-            {data.header?.poste ? `Poste : ${data.header.poste} • ` : ""}
-            Évalué le {data.header?.evaluationDate || data.signatures?.date || "—"}
-          </p>
         </div>
         <div className="flex items-center gap-2">
-          {isAdmin && onDelete && (
-            <button
-              type="button"
-              onClick={onDelete}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border border-red-200 dark:border-red-800 text-xs font-bold transition-colors shadow-xs"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-              Supprimer
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
-            >
-              Fermer
-            </button>
+          {(onEdit || (isAdmin && onDelete) || onClose) && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsActionsOpen((open) => !open)}
+                aria-expanded={isActionsOpen}
+                className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
+              >
+                Actions
+              </button>
+              {isActionsOpen && (
+                <div className="absolute right-0 top-full z-20 mt-1 min-w-36 rounded-lg border border-gray-200 bg-white p-1 shadow-lg">
+                  {onEdit && (
+                    <button
+                      type="button"
+                      onClick={() => { setIsActionsOpen(false); onEdit(); }}
+                      className="block w-full rounded-md px-3 py-2 text-left text-xs font-semibold text-gray-700 hover:bg-gray-100"
+                    >
+                      Modifier
+                    </button>
+                  )}
+                  {isAdmin && onDelete && (
+                    <button
+                      type="button"
+                      onClick={() => { setIsActionsOpen(false); onDelete(); }}
+                      className="block w-full rounded-md px-3 py-2 text-left text-xs font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      Supprimer
+                    </button>
+                  )}
+                  {onClose && (
+                    <button
+                      type="button"
+                      onClick={() => { setIsActionsOpen(false); onClose(); }}
+                      className="block w-full rounded-md px-3 py-2 text-left text-xs font-semibold text-gray-700 hover:bg-gray-100"
+                    >
+                      Fermer
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg bg-black text-white text-xs font-bold uppercase tracking-wider hover:bg-gray-800 transition-colors shadow-sm"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black text-white text-[10px] font-bold uppercase tracking-wide hover:bg-gray-800 transition-colors shadow-sm"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"

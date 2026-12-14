@@ -29,6 +29,8 @@ interface CoachPlayerEvaluationModalProps {
   onClose: () => void;
   player: Player | null;
   onSuccess?: () => void;
+  initialEvaluationId?: string | null;
+  initialEvaluationData?: FullEvaluationData | null;
 }
 
 const DEFAULT_U8_RATINGS: U8EvaluationRatings = {
@@ -136,6 +138,8 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
   onClose,
   player,
   onSuccess,
+  initialEvaluationId = null,
+  initialEvaluationData = null,
 }) => {
   const { userEmail, isAdmin } = useUserRole();
   const { confirm, ConfirmComponent } = useConfirm();
@@ -146,6 +150,9 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [selectedSheetData, setSelectedSheetData] = useState<FullEvaluationData | null>(null);
   const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
+  const [editingEvaluationId, setEditingEvaluationId] = useState<string | null>(null);
+  const [evaluationsLoaded, setEvaluationsLoaded] = useState(false);
+  const initialEditHandled = React.useRef<string | null>(null);
 
   const handleDeleteEvaluation = (evaluationId: string) => {
     if (!isAdmin) return;
@@ -476,15 +483,19 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
       }));
 
       setEvaluations(mapped);
+      setEvaluationsLoaded(true);
 
-      if (mapped.length === 0) {
-        setViewMode("create");
-      } else {
-        setViewMode("history");
+      if (!initialEvaluationId) {
+        if (mapped.length === 0) {
+          setViewMode("create");
+        } else {
+          setViewMode("history");
+        }
       }
     } catch (err) {
       console.error("Erreur récupération évaluations:", err);
-      setViewMode("create");
+      setEvaluationsLoaded(true);
+      if (!initialEvaluationId) setViewMode("create");
     } finally {
       setLoadingHistory(false);
     }
@@ -492,34 +503,38 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
 
   useEffect(() => {
     if (isOpen && player) {
-      const today = new Date().toISOString().split("T")[0];
-      setHeaderPlayerName(getPlayerFullName(player));
-      setHeaderCategory(player.categorie || "U10");
-      setHeaderPoste(normalizeToStandardPoste(player.poste));
-      setHeaderDate(today);
+      setEvaluationsLoaded(false);
+      if (!initialEvaluationId) {
+        const today = new Date().toISOString().split("T")[0];
+        setHeaderPlayerName(getPlayerFullName(player));
+        setHeaderCategory(player.categorie || "U10");
+        setHeaderPoste(normalizeToStandardPoste(player.poste));
+        setHeaderDate(today);
 
-      const defaultCoach = userEmail
-        ? userEmail.split("@")[0].replace(/[._-]/g, " ")
-        : "Coach";
-      setCoachName(defaultCoach);
+        const defaultCoach = userEmail
+          ? userEmail.split("@")[0].replace(/[._-]/g, " ")
+          : "Coach";
+        setCoachName(defaultCoach);
 
-      setRatingsU8(DEFAULT_U8_RATINGS);
-      setRatingsField(DEFAULT_FIELD_RATINGS);
-      setRatingsGK(DEFAULT_GK_RATINGS);
-      setTestsU8(DEFAULT_U8_TESTS);
-      setTestsAdvanced(DEFAULT_ADVANCED_TESTS);
-      setVivaciteMin("");
-      setVivaciteSec("");
-      setVitesseMin({ "10M": "", "20M": "", "30M": "", "40M": "" });
-      setVitesseSec({ "10M": "", "20M": "", "30M": "", "40M": "" });
-      setObservations("");
+        setRatingsU8(DEFAULT_U8_RATINGS);
+        setRatingsField(DEFAULT_FIELD_RATINGS);
+        setRatingsGK(DEFAULT_GK_RATINGS);
+        setTestsU8(DEFAULT_U8_TESTS);
+        setTestsAdvanced(DEFAULT_ADVANCED_TESTS);
+        setVivaciteMin("");
+        setVivaciteSec("");
+        setVitesseMin({ "10M": "", "20M": "", "30M": "", "40M": "" });
+        setVitesseSec({ "10M": "", "20M": "", "30M": "", "40M": "" });
+        setObservations("");
+        fetchPlayerSportsStats(player);
+      }
 
       fetchEvaluations();
-      fetchPlayerSportsStats(player);
     }
-  }, [isOpen, player, fetchPlayerSportsStats]);
+  }, [isOpen, player, fetchPlayerSportsStats, initialEvaluationId]);
 
   const handleStartNewForm = () => {
+    setEditingEvaluationId(null);
     const today = new Date().toISOString().split("T")[0];
     if (player) {
       setHeaderPlayerName(getPlayerFullName(player));
@@ -544,6 +559,88 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
     setObservations("");
     setViewMode("create");
   };
+
+  const splitDuration = (value?: string) => {
+    const text = (value || "").trim();
+    const minutes = text.match(/(\d+)\s*min/i)?.[1] || "";
+    const seconds = text.match(/([\d.,]+)\s*s(?:ec)?/i)?.[1] || "";
+    return { minutes, seconds };
+  };
+
+  const handleEditEvaluation = (evaluation: PlayerEvaluationRecord) => {
+    const data = evaluation.parsedData;
+    if (!data) {
+      alert("Cette ancienne fiche ne peut pas être modifiée depuis ce formulaire.");
+      return;
+    }
+
+    const header = data.header || ({} as FullEvaluationData["header"]);
+    const [presenceCount = "0", presenceTotal = "0"] = (data.presences || header.presences || "0/0").split("/");
+    const [matchCount = "0", matchTotal = "0"] = (data.matchsJoues || header.matchsJoues || "0/0").split("/");
+    setEditingEvaluationId(evaluation.id);
+    setSelectedSheetId(evaluation.id);
+    setSelectedSheetData(data);
+    setHeaderPlayerName(header.playerName || getPlayerFullName(player));
+    setHeaderCategory(header.categorie || data.category || player.categorie || "U10");
+    setHeaderPoste(normalizeToStandardPoste(header.poste || data.poste));
+    setHeaderDate(header.evaluationDate || evaluation.evaluation_date || "");
+    setPresencesCount(presenceCount);
+    setPresencesTotal(presenceTotal);
+    setMatchsCount(matchCount);
+    setMatchsTotal(matchTotal);
+    setRatingsU8({ ...DEFAULT_U8_RATINGS, ...data.ratingsU8 });
+    setRatingsField({ ...DEFAULT_FIELD_RATINGS, ...data.ratingsField });
+    setRatingsGK({ ...DEFAULT_GK_RATINGS, ...data.ratingsGK });
+    setTestsU8({ ...DEFAULT_U8_TESTS, ...data.testsU8 });
+    setTestsAdvanced({ ...DEFAULT_ADVANCED_TESTS, ...data.testsAdvanced });
+    const vivacite = splitDuration(data.testsAdvanced?.vivacite);
+    setVivaciteMin(vivacite.minutes);
+    setVivaciteSec(vivacite.seconds);
+    const distances = ["10M", "20M", "30M", "40M"] as const;
+    const minutes: Record<DistanceKey, string> = { "10M": "", "20M": "", "30M": "", "40M": "" };
+    const seconds: Record<DistanceKey, string> = { ...minutes };
+    distances.forEach((distance) => {
+      const key = `vitesse${distance}` as keyof AdvancedTests;
+      const split = splitDuration(data.testsAdvanced?.[key]);
+      minutes[distance] = split.minutes;
+      seconds[distance] = split.seconds;
+    });
+    setVitesseMin(minutes);
+    setVitesseSec(seconds);
+    setObservations(data.observations || "");
+    setCoachName(data.signatures?.coachName || data.evaluator_name || "Coach");
+    setViewMode("create");
+  };
+
+  useEffect(() => {
+    if (!initialEvaluationId) {
+      initialEditHandled.current = null;
+      return;
+    }
+    if (!isOpen || !player || initialEditHandled.current === initialEvaluationId) return;
+
+    if (initialEvaluationData) {
+      initialEditHandled.current = initialEvaluationId;
+      handleEditEvaluation({
+        id: initialEvaluationId,
+        player_id: player.id,
+        coach_id: initialEvaluationData.evaluator_name,
+        evaluation_date: initialEvaluationData.header?.evaluationDate || "",
+        saison: "",
+        created_at: "",
+        comments: JSON.stringify(initialEvaluationData),
+        parsedData: initialEvaluationData,
+      });
+      return;
+    }
+    if (!evaluationsLoaded) return;
+
+    const evaluation = evaluations.find((item) => item.id === initialEvaluationId);
+    if (evaluation) {
+      initialEditHandled.current = initialEvaluationId;
+      handleEditEvaluation(evaluation);
+    }
+  }, [initialEvaluationId, initialEvaluationData, isOpen, player, evaluationsLoaded, evaluations]);
 
   if (!player) return null;
 
@@ -585,23 +682,45 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
 
       const finalComments = JSON.stringify(payload);
 
-      const { error } = await supabase.from("player_evaluations").insert([
-        {
-          player_id: player.id,
-          comments: finalComments,
-          saison: getCurrentSeason(),
-          evaluation_date: headerDate || new Date().toISOString().split("T")[0],
-          coach_id: userEmail || "coach",
-        },
-      ]);
+      const evaluationDate = headerDate || new Date().toISOString().split("T")[0];
+      const record = {
+        player_id: player.id,
+        comments: finalComments,
+        saison: getCurrentSeason(),
+        evaluation_date: evaluationDate,
+        coach_id: userEmail || "coach",
+      };
+      if (editingEvaluationId) {
+        const { data: updated, error } = await supabase
+          .from("player_evaluations")
+          .update({ comments: finalComments, evaluation_date: evaluationDate })
+          .eq("id", editingEvaluationId)
+          .select("id")
+          .maybeSingle();
 
-      if (error) throw error;
+        if (error) throw error;
+        if (!updated) {
+          throw new Error("Aucune fiche n'a été modifiée. Vérifiez vos droits de modification ou rechargez l'historique.");
+        }
+      } else {
+        const { error } = await supabase.from("player_evaluations").insert([record]);
+        if (error) throw error;
+      }
 
       setObservations("");
       if (onSuccess) {
         onSuccess();
       }
-      onClose();
+      if (editingEvaluationId) {
+        setEvaluations((previous) => previous.map((evaluation) => evaluation.id === editingEvaluationId
+          ? { ...evaluation, comments: finalComments, evaluation_date: evaluationDate, parsedData: payload }
+          : evaluation));
+        setSelectedSheetId(editingEvaluationId);
+        setSelectedSheetData(payload);
+        setEditingEvaluationId(null);
+        if (initialEvaluationId) onClose();
+        else setViewMode("view");
+      } else onClose();
     } catch (err: any) {
       console.error("Erreur enregistrement évaluation:", err);
       alert("Erreur lors de l'enregistrement : " + (err.message || "Erreur serveur"));
@@ -1374,7 +1493,8 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
               <button
                 type="button"
                 onClick={() => {
-                  if (evaluations.length > 0) setViewMode("history");
+                  if (editingEvaluationId) setViewMode("view");
+                  else if (evaluations.length > 0) setViewMode("history");
                   else onClose();
                 }}
                 disabled={isSubmitting}
@@ -1387,7 +1507,7 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
                 disabled={isSubmitting}
                 className="px-5 py-2 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold uppercase tracking-wider shadow-sm transition-colors disabled:opacity-50"
               >
-                {isSubmitting ? "Enregistrement..." : "Enregistrer la fiche"}
+                {isSubmitting ? "Enregistrement..." : editingEvaluationId ? "Enregistrer les modifications" : "Enregistrer la fiche"}
               </button>
             </div>
           </form>
@@ -1401,6 +1521,10 @@ export const CoachPlayerEvaluationModal: React.FC<CoachPlayerEvaluationModalProp
             isAdmin={isAdmin}
             onDelete={isAdmin && selectedSheetId ? () => handleDeleteEvaluation(selectedSheetId) : undefined}
             onClose={() => setViewMode("history")}
+            onEdit={() => {
+              const evaluation = evaluations.find((item) => item.id === selectedSheetId);
+              if (evaluation) handleEditEvaluation(evaluation);
+            }}
           />
         )}
       </div>

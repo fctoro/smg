@@ -1026,7 +1026,7 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
               showPdgSignature={true} // Visible for SuperAdmin & Print!
               isAdmin={isAdmin}
               onDelete={isAdmin && selectedRecordId ? () => handleDeleteEvaluation(selectedRecordId) : undefined}
-              onEdit={isAdmin && selectedRecordId ? () => {
+              onEdit={selectedRecordId ? () => {
                 setEditingEvaluationData(selectedEvaluation);
                 setSelectedEvaluation(null);
                 setEditingRecordId(selectedRecordId);

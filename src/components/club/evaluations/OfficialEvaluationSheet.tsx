@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { toCanvas } from "html-to-image";
+import { jsPDF } from "jspdf";
+import { ToastNotification } from "@/components/ui/toast/ToastNotification";
 import { FullEvaluationData, EvaluationFormType } from "@/types/evaluation";
 
 interface OfficialEvaluationSheetProps {
@@ -10,6 +13,8 @@ interface OfficialEvaluationSheetProps {
   onEdit?: () => void;
   isAdmin?: boolean;
   onDelete?: () => void;
+  parentEmail?: string;
+  parentName?: string;
 }
 
 const formatChronoDisplay = (val?: string) => {
@@ -26,9 +31,34 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
   onEdit,
   isAdmin = false,
   onDelete,
+  parentEmail,
+  parentName,
 }) => {
   const printRef = useRef<HTMLDivElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
   const [isActionsOpen, setIsActionsOpen] = useState(false);
+  const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const [isEmailConfirmationOpen, setIsEmailConfirmationOpen] = useState(false);
+  const [isPdfConfirmationOpen, setIsPdfConfirmationOpen] = useState(false);
+  const [emailToast, setEmailToast] = useState("");
+
+  React.useEffect(() => {
+    if (!isActionsOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !actionsMenuRef.current?.contains(event.target)) {
+        setIsActionsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsActionsOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isActionsOpen]);
 
   const handlePrint = () => {
     const printContent = document.getElementById("printable-evaluation-sheet");
@@ -118,6 +148,74 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
     }, 400);
   };
 
+  const handleDownloadPdf = async () => {
+    const sheet = document.getElementById("printable-evaluation-sheet");
+    if (!sheet) return;
+
+    const canvas = await toCanvas(sheet, {
+      backgroundColor: "#ffffff",
+      pixelRatio: 2,
+      skipFonts: false,
+    });
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const margin = 8;
+    const pageWidth = pdf.internal.pageSize.getWidth() - margin * 2;
+    const pageHeight = pdf.internal.pageSize.getHeight() - margin * 2;
+    const imageHeight = (canvas.height * pageWidth) / canvas.width;
+    const image = canvas.toDataURL("image/png");
+
+    if (imageHeight <= pageHeight) {
+      pdf.addImage(image, "PNG", margin, margin, pageWidth, imageHeight);
+    } else {
+      const pageCanvas = document.createElement("canvas");
+      pageCanvas.width = canvas.width;
+      pageCanvas.height = Math.floor((canvas.width * pageHeight) / pageWidth);
+      const context = pageCanvas.getContext("2d");
+      if (!context) return;
+      context.fillStyle = "#ffffff";
+      for (let offset = 0, page = 0; offset < canvas.height; offset += pageCanvas.height, page += 1) {
+        context.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+        context.drawImage(canvas, 0, -offset);
+        if (page > 0) pdf.addPage();
+        pdf.addImage(pageCanvas.toDataURL("image/png"), "PNG", margin, margin, pageWidth, pageHeight);
+      }
+    }
+
+    const playerName = (data.header?.playerName || "joueur").replace(/[^a-z0-9-_]+/gi, "_");
+    pdf.save(`fiche-evaluation-${playerName}.pdf`);
+  };
+
+  const handleEmailPdf = async (): Promise<boolean> => {
+    const sheet = document.getElementById("printable-evaluation-sheet");
+    if (!sheet || !parentEmail) return false;
+    setIsSendingEmail(true);
+    setEmailToast("");
+    try {
+      const canvas = await toCanvas(sheet, { backgroundColor: "#ffffff", pixelRatio: 2 });
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const margin = 8;
+      const width = pdf.internal.pageSize.getWidth() - margin * 2;
+      const height = (canvas.height * width) / canvas.width;
+      pdf.addImage(canvas.toDataURL("image/png"), "PNG", margin, margin, width, height);
+      const formData = new FormData();
+      formData.set("email", parentEmail);
+      formData.set("parentName", parentName || "");
+      formData.set("playerName", data.header?.playerName || "Joueur");
+      formData.set("pdf", pdf.output("blob"), `fiche-evaluation-${(data.header?.playerName || "joueur").replace(/[^a-z0-9-_]+/gi, "_")}.pdf`);
+      const response = await fetch("/api/send-evaluation", { method: "POST", body: formData });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Échec de l’envoi du courriel.");
+      setEmailToast("La fiche PDF a été envoyée par email au parent.");
+      window.setTimeout(() => setEmailToast(""), 4000);
+      return true;
+    } catch (error) {
+      console.error("Échec de l’envoi de la fiche d’évaluation:", error);
+      return false;
+    } finally {
+      setIsSendingEmail(false);
+    }
+  };
+
   const formType: EvaluationFormType = data.formType || "U8";
 
   const renderRatingRow = (label: string, value?: number) => {
@@ -168,9 +266,9 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
             {data.header?.playerName || "Joueur"}
           </h4>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="mr-8 flex items-center gap-2">
           {(onEdit || (isAdmin && onDelete) || onClose) && (
-            <div className="relative">
+            <div ref={actionsMenuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setIsActionsOpen((open) => !open)}
@@ -214,6 +312,13 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
           )}
           <button
             type="button"
+            onClick={() => setIsPdfConfirmationOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-600 bg-red-600 text-white text-[10px] font-bold uppercase tracking-wide hover:bg-red-700 hover:border-red-700 transition-colors"
+          >
+            Télécharger PDF
+          </button>
+          <button
+            type="button"
             onClick={handlePrint}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black text-white text-[10px] font-bold uppercase tracking-wide hover:bg-gray-800 transition-colors shadow-sm"
           >
@@ -227,8 +332,43 @@ export const OfficialEvaluationSheet: React.FC<OfficialEvaluationSheetProps> = (
             </svg>
             Imprimer la fiche
           </button>
+          {isAdmin && (
+            <button type="button" onClick={() => setIsEmailConfirmationOpen(true)} disabled={!parentEmail || isSendingEmail}
+              title={parentEmail ? `Envoyer à ${parentEmail}` : "Email du parent non renseigné"}
+              aria-label="Envoyer la fiche PDF au parent"
+              className="inline-flex items-center justify-center rounded-lg bg-green-600 px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Partager
+            </button>
+          )}
         </div>
       </div>
+      {emailToast && <ToastNotification message={emailToast} type="success" onClose={() => setEmailToast("")} />}
+      {isAdmin && isEmailConfirmationOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 print:hidden" role="presentation">
+          <section role="dialog" aria-modal="true" aria-labelledby="email-evaluation-title" className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <h3 id="email-evaluation-title" className="text-base font-bold text-gray-900">Confirmer l’envoi</h3>
+            <p className="mt-2 text-sm text-gray-600">Envoyer la fiche d’évaluation PDF de <strong>{data.header?.playerName || "ce joueur"}</strong> à :</p>
+            <p className="mt-1 break-all text-sm font-semibold text-gray-900">{parentEmail}</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" disabled={isSendingEmail} onClick={() => setIsEmailConfirmationOpen(false)} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 disabled:opacity-50">Annuler</button>
+              <button type="button" disabled={isSendingEmail} onClick={async () => { if (await handleEmailPdf()) setIsEmailConfirmationOpen(false); }} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">{isSendingEmail ? "Envoi…" : "Confirmer l’envoi"}</button>
+            </div>
+          </section>
+        </div>
+      )}
+      {isPdfConfirmationOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 print:hidden" role="presentation">
+          <section role="dialog" aria-modal="true" aria-labelledby="download-evaluation-title" className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <h3 id="download-evaluation-title" className="text-base font-bold text-gray-900">Confirmer le téléchargement</h3>
+            <p className="mt-2 text-sm text-gray-600">Télécharger la fiche d’évaluation PDF de <strong>{data.header?.playerName || "ce joueur"}</strong> ?</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setIsPdfConfirmationOpen(false)} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700">Annuler</button>
+              <button type="button" onClick={async () => { await handleDownloadPdf(); setIsPdfConfirmationOpen(false); }} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700">Télécharger PDF</button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* The Printable Official Document Sheet - Arranged cleanly to fit 1 single A4 page */}
       <div

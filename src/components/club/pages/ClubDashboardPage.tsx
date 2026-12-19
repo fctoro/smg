@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import Badge from "@/components/ui/badge/Badge";
 import KpiCardClub from "@/components/club/KpiCardClub";
 import PlayerTable from "@/components/club/PlayerTable";
 import { getUsersList } from "@/app/actions/user";
@@ -12,17 +11,13 @@ import { useClubData } from "@/context/ClubDataContext";
 import { useUserRole } from "@/context/UserRoleContext";
 import {
   formatClubCurrency,
-  formatClubDate,
   formatClubNumber,
   getActivePlayersCount,
   getMonthlyPaymentsSeries,
   getRecentPlayers,
-  getUpcomingEvents,
 } from "@/lib/club/metrics";
 import { decomposePaymentTransactions } from "@/lib/club/statistics";
-import { eventTypeLabel } from "@/lib/club/status";
 import {
-  AlertIcon,
   CheckCircleIcon,
   DollarLineIcon,
   GroupIcon,
@@ -61,7 +56,7 @@ export default function ClubDashboardPage() {
   const isAllTime = selectedYear === "all";
   const displayYear = isAllTime ? currentYearActual : parseInt(selectedYear, 10);
 
-  // Synchronisation stricte avec Statistiques : décomposition des versements et soldes HTG
+  // Synchronisation stricte avec Statistiques : dÃ©composition des versements et soldes HTG
   const decomposedPayments = useMemo(() => {
     return decomposePaymentTransactions(payments, players);
   }, [payments, players]);
@@ -95,12 +90,6 @@ export default function ClubDashboardPage() {
       .reduce((sum, p) => sum + (Number(p.montantHTG) || 0), 0);
   }, [decomposedPayments, isAllTime, selectedYear]);
 
-  const lateCurrentMonth = useMemo(() => {
-    return decomposedPayments.filter(
-      (payment) => payment.statut === "late" && (isAllTime || payment.periode.startsWith(selectedYear))
-    ).length;
-  }, [decomposedPayments, isAllTime, selectedYear]);
-
   const paymentSeries = useMemo(() => {
     return getMonthlyPaymentsSeries(decomposedPayments, isAllTime ? "all" : displayYear);
   }, [decomposedPayments, isAllTime, displayYear]);
@@ -108,7 +97,6 @@ export default function ClubDashboardPage() {
   const recentPlayers = useMemo(() => {
     return getRecentPlayers(players, 6);
   }, [players]);
-  const upcomingEvents = getUpcomingEvents(events, 4, now);
 
   useEffect(() => {
     let mounted = true;
@@ -212,10 +200,10 @@ export default function ClubDashboardPage() {
               onChange={(e) => setSelectedYear(e.target.value)}
               className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
             >
-              <option value="all">Historique Global (Depuis création)</option>
+              <option value="all">Historique Global (Depuis crÃ©ation)</option>
               {yearsList.map((y) => (
                 <option key={y} value={y.toString()}>
-                  Année {y}
+                  AnnÃ©e {y}
                 </option>
               ))}
             </select>
@@ -241,7 +229,7 @@ export default function ClubDashboardPage() {
           icon={<GroupIcon className="size-6 text-brand-600 dark:text-brand-400" />}
         />
         <KpiCardClub
-          title="Employés"
+          title="EmployÃ©s"
           value={formatClubNumber(employeeCount)}
           icon={<GroupIcon className="size-6 text-amber-600 dark:text-amber-400" />}
         />
@@ -294,57 +282,6 @@ export default function ClubDashboardPage() {
       <div className="col-span-12 lg:col-span-8">
         <PaymentMethodChart methodData={methodData} pendingCount={pendingPaymentsCount} />
       </div>
-
-      {enabledWidgetKeys.includes("alerts") ? (
-        <div className="col-span-12 lg:col-span-4">
-          <div className="h-full rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03] md:p-6">
-            <h3 className="text-lg font-semibold text-gray-800 dark:text-white/90">
-              Alertes & Agenda
-            </h3>
-            <div className="mt-4 space-y-3">
-              {upcomingEvents.map((event) => (
-                <div
-                  key={event.id}
-                  className="rounded-xl border border-gray-200 p-3 dark:border-gray-700"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium text-gray-800 dark:text-white/90">
-                      {event.titre}
-                    </p>
-                    <Badge size="sm" color="info">
-                      {eventTypeLabel[event.type]}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {formatClubDate(event.date)}
-                  </p>
-                </div>
-              ))}
-              <div className={`rounded-xl border p-3 ${
-                lateCurrentMonth > 0
-                  ? "border-rose-200 bg-rose-50 dark:border-rose-900/30 dark:bg-rose-900/10"
-                  : "border-success-200 bg-success-50 dark:border-success-900/30 dark:bg-success-900/10"
-              }`}>
-                <div className="flex items-center gap-3">
-                  <AlertIcon className={`shrink-0 size-5 ${
-                    lateCurrentMonth > 0 ? "text-rose-600 dark:text-rose-400" : "text-success-600 dark:text-success-400"
-                  }`} />
-                  <p className={`text-sm font-semibold ${
-                    lateCurrentMonth > 0 ? "text-rose-700 dark:text-rose-300" : "text-success-700 dark:text-success-300"
-                  }`}>
-                    {lateCurrentMonth > 0 ? "Paiements en retard" : "Aucun retard"}
-                  </p>
-                </div>
-                <p className={`mt-1 text-sm ${
-                  lateCurrentMonth > 0 ? "text-rose-600 dark:text-rose-400" : "text-success-600 dark:text-success-400"
-                }`}>
-                  {lateCurrentMonth} retard(s) signalé(s) ce mois-ci.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {enabledWidgetKeys.includes("tablePlayers") ? (
         <div className="col-span-12">

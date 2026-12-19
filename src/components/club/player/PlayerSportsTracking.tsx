@@ -1025,6 +1025,8 @@ export const PlayerSportsTracking: React.FC<PlayerSportsTrackingProps> = ({
               data={selectedEvaluation}
               showPdgSignature={true} // Visible for SuperAdmin & Print!
               isAdmin={isAdmin}
+              parentEmail={isAdmin ? (allPlayers.find((item) => item.id === playerId)?.parentEmail || allPlayers.find((item) => item.id === playerId)?.email || undefined) : undefined}
+              parentName={allPlayers.find((item) => item.id === playerId)?.parentNomPrenom || undefined}
               onDelete={isAdmin && selectedRecordId ? () => handleDeleteEvaluation(selectedRecordId) : undefined}
               onEdit={selectedRecordId ? () => {
                 setEditingEvaluationData(selectedEvaluation);

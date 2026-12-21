@@ -15,7 +15,8 @@ export default function AutoLogoutListener() {
     isLoggingOut.current = true;
     try {
       if (supabase) {
-        await supabase.auth.signOut();
+        // "local" : ne déconnecte que cet appareil (par défaut, Supabase déconnecte tous les postes du même compte)
+        await supabase.auth.signOut({ scope: "local" });
       }
     } catch (err) {
       console.error("Error signing out:", err);

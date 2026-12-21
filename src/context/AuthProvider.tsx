@@ -13,7 +13,8 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 
   // Sign out user locally and redirect
   const handleSignOut = useCallback(async () => {
-    await supabase.auth.signOut();
+    // "local" : ne déconnecte que cet appareil (par défaut, Supabase déconnecte tous les postes du même compte)
+    await supabase.auth.signOut({ scope: "local" });
     setSession(null);
     router.push("/signin");
     router.refresh();

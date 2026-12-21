@@ -721,6 +721,16 @@ export const deleteParentInSupabase = async (playerId: string | string[]) => {
 
 // --- PAIEMENTS (tblPaiements) ---
 
+// Si la session a expiré, RLS filtre la ligne : Supabase renvoie 0 ligne modifiée SANS erreur.
+// Il faut donc vérifier qu'une ligne a réellement été touchée avant d'afficher un succès.
+const assertPaymentRowAffected = (rows: unknown[] | null | undefined, action: "enregistré" | "supprimé") => {
+  if (!rows || rows.length === 0) {
+    throw new Error(
+      `Le paiement n'a PAS été ${action} : votre session a probablement expiré. Reconnectez-vous, puis recommencez.`
+    );
+  }
+};
+
 export const updatePaymentInSupabase = async (paymentId: string, data: Partial<import("@/types/club").Payment>) => {
   const updatePayload: any = {};
   if (data.playerId !== undefined) updatePayload.EtudiantId = resolveEtudiantId(data.playerId);
@@ -753,20 +763,23 @@ export const updatePaymentInSupabase = async (paymentId: string, data: Partial<i
   if (data.periode !== undefined) updatePayload.Periode = data.periode;
   if (data.taux !== undefined) updatePayload.TauxChange = data.taux;
 
-  let { error } = await supabase
+  let { data: updatedRows, error } = await supabase
     .from("tblPaiements")
     .update(updatePayload)
-    .eq("Id", resolveEtudiantId(paymentId));
+    .eq("Id", resolveEtudiantId(paymentId))
+    .select("Id");
 
   if (error && updatePayload.TauxChange !== undefined && isMissingTauxColumnError(error)) {
     delete updatePayload.TauxChange;
-    ({ error } = await supabase
+    ({ data: updatedRows, error } = await supabase
       .from("tblPaiements")
       .update(updatePayload)
-      .eq("Id", resolveEtudiantId(paymentId)));
+      .eq("Id", resolveEtudiantId(paymentId))
+      .select("Id"));
   }
 
   if (error) throw error;
+  assertPaymentRowAffected(updatedRows, "enregistré");
 
   // If payment was updated, check if the related invoice should be marked as paid
   if (!error && data.playerId && data.montant !== undefined) {
@@ -805,11 +818,13 @@ export const updatePaymentInSupabase = async (paymentId: string, data: Partial<i
 };
 
 export const deletePaymentInSupabase = async (paymentId: string) => {
-  const { error } = await supabase
+  const { data: deletedRows, error } = await supabase
     .from("tblPaiements")
     .delete()
-    .eq("Id", resolveEtudiantId(paymentId));
+    .eq("Id", resolveEtudiantId(paymentId))
+    .select("Id");
   if (error) throw error;
+  assertPaymentRowAffected(deletedRows, "supprimé");
 };
 
 export const addPaymentToSupabase = async (data: Omit<import("@/types/club").Payment, "id">) => {

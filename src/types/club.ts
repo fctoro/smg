@@ -132,6 +132,7 @@ export interface Player {
   tailleShort?: string;
   numerosPreferes?: string;
 
+  planSaisonExplicite?: { saison: string; plan: string };
   planPaiement?: string;
   modePaiementChoisi?: string;
 }

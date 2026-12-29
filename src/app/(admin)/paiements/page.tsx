@@ -17,6 +17,7 @@ import {
 import Link from "next/link";
 
 import { useClubData } from "@/context/ClubDataContext";
+import { paymentDisplay } from "@/lib/club/payment-display";
 import { formatClubCurrency, formatClubDate, getPlayerFullName } from "@/lib/club/metrics";
 import { updatePaymentInSupabase, deletePaymentInSupabase } from "@/lib/club/supabase-crud";
 import { calculateDiscountedAmount, parseReductionFromRemark } from "@/lib/club/payment-reduction-utils";
@@ -1913,7 +1914,8 @@ function PaymentsPageContent() {
   // Alias for backward compatibility
   const historyMetrics = activeHistoryMetrics;
 
-  const getPaymentPlanLabel = (remark?: string) => {
+  // Garder les règles historiques de calcul du rabais et des mois indépendantes de l'affichage.
+  const getPlanForExportCalculations = (remark?: string) => {
     const remarkLower = (remark || "").toLowerCase();
     const moisMatch = remark?.match(/\[MOIS_PAYES:\s*(\d+)\s*\]/i) || remark?.match(/(\d+)\s*mois/i);
     const restantsMatch = remark?.match(/\[MOIS_RESTANTS:\s*(\d+)\s*\]/i);
@@ -2037,7 +2039,8 @@ function PaymentsPageContent() {
       const moisRestantsNum = b.moisRestants !== undefined ? b.moisRestants : 0;
       const statutReglement = b.balance > 0 ? "Solde dû" : (b.balance < 0 ? "Trop-perçu" : "À jour");
 
-      const planLabel = getPaymentPlanLabel(payment.remarque);
+      const display = paymentDisplay(payment, player);
+      const planLabel = getPlanForExportCalculations(payment.remarque);
       const moisMatch = payment.remarque?.match(/\[MOIS_PAYES:\s*(\d+)\s*\]/i) || payment.remarque?.match(/(\d+)\s*mois/i);
       const moisPayes = moisMatch && moisMatch[1] ? parseInt(moisMatch[1], 10) : (planLabel.includes("Mensuel") ? 1 : 0);
 
@@ -2130,7 +2133,7 @@ function PaymentsPageContent() {
         periodPaidHTG,
         periodAmounts.payments,
         playerHistorySummary,
-        planLabel,
+        display.plan,
         rabaisPctNum,
         cleanRubriques,
         moisPayes > 0 ? `${moisPayes} mois` : "-",
@@ -2149,6 +2152,8 @@ function PaymentsPageContent() {
         playerCumulHTG,
         detailedPaymentCount,
         justificatifs,
+        display.status,
+        display.note,
       ];
     });
 
@@ -2197,6 +2202,8 @@ function PaymentsPageContent() {
     "Cumul Payé Joueur (HTG)",
     "Nbre Total de Versements",
     "Justificatif Joint",
+    "Statut financier actuel du joueur",
+    "Précisions sur le plan et le paiement",
   ];
 
   const handleExportCSV = () => {
@@ -2894,6 +2901,7 @@ function PaymentsPageContent() {
               ) : (
                 pagedPayments.map((payment) => {
                   const player = playerMap.get(payment.playerId)!;
+                  const display = paymentDisplay(payment, player);
                   const balance = calculateBalance(payment);
                   const isSelectable = !!(player.parentEmail || player.email);
                   return (
@@ -2969,8 +2977,10 @@ function PaymentsPageContent() {
                       <TableCell className="py-3 text-theme-sm text-gray-500 dark:text-gray-400">
                         <span className="block truncate max-w-[200px]" title={payment.remarque}>
                           {payment.remarque || "-"}
-                          <span className="mt-1 block text-xs text-gray-400">
-                            Plan: {getPaymentPlanLabel(payment.remarque)} · Statut: {getPaymentStatusLabel(payment)}
+                          <span className="mt-1 block whitespace-normal text-xs text-gray-500 dark:text-gray-400">
+                            Plan: {display.plan} · Statut: {getPaymentStatusLabel(payment)}
+                            {display.status && <span className="block">Statut financier actuel : {display.status}</span>}
+                            {display.note && <span className="block">{display.note}</span>}
                           </span>
                         </span>
                       </TableCell>

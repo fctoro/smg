@@ -682,6 +682,10 @@ export const ClubDataProvider = ({ children }: { children: React.ReactNode }) =>
               numerosPreferes: findVal(g => g.NumerosPreferes) || primaryRecord.NumerosPreferes || "",
               ecole: findVal(g => g.Ecole) || primaryRecord.Ecole || "",
               experienceSoccer: findVal(g => g.ExperienceFoot || g.Experience) || primaryRecord.ExperienceFoot || primaryRecord.Experience || "",
+              // Ne pas associer une saison déduite au plan d'une autre fiche fusionnée.
+              planSaisonExplicite: group.length === 1 && explicitSaison
+                ? { saison: explicitSaison, plan: primaryRecord.PlanPaiement || primaryRecord.PaymentPlan || "" }
+                : undefined,
               planPaiement: findVal(g => g.PlanPaiement || g.PaymentPlan) || primaryRecord.PlanPaiement || primaryRecord.PaymentPlan || "",
               modePaiementChoisi: findVal(g => g.MethodePaiement) || primaryRecord.MethodePaiement || "",
               programme: findVal(g => g.Programme) || primaryRecord.Programme || (

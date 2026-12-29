@@ -269,11 +269,7 @@ export default function PaymentMethodChart({
 
       {/* Grid of payment method badges showing exact counts */}
       {hasData && (
-        <div className={`mb-6 grid gap-3.5 ${
-          methodData.length <= 2 ? "grid-cols-1 sm:grid-cols-2" :
-          methodData.length === 3 ? "grid-cols-1 sm:grid-cols-3" :
-          "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"
-        }`}>
+        <div className="mb-6 grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3.5">
           {methodData.map((item) => {
             const { name, icon } = formatMethodInfo(item.method);
             const count = item.count || 0;

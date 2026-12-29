@@ -279,7 +279,7 @@ export default function ClubDashboardPage() {
         <PlayersCategoryChart categoriesData={categoriesData} />
       </div>
 
-      <div className="col-span-12 lg:col-span-8">
+      <div className="col-span-12 min-w-0">
         <PaymentMethodChart methodData={methodData} pendingCount={pendingPaymentsCount} />
       </div>
 

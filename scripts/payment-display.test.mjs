@@ -14,6 +14,19 @@ const payment = {
   remarque: "[ADHESION:FC_TORO] [PLAN:AUCUN] [RABAIS:10%]",
 };
 
+test("un plan non textuel ne bloque pas la liste et ne remplace pas le plan du versement", () => {
+  for (const plan of [2, { id: 2 }, ["Annuel"], null, undefined, true]) {
+    const malformed = {
+      ...player, planPaiement: plan, planSaisonExplicite: { saison: player.saison, plan },
+    };
+    const results = [player, malformed, player].map(p => paymentDisplay(payment, p).plan);
+    assert.deepEqual(results, ["ANNUEL", "Non renseigné", "ANNUEL"]);
+    const monthly = paymentDisplay({ ...payment, remarque: "[PLAN:MENSUEL]" }, malformed);
+    assert.equal(monthly.plan, "MENSUEL");
+    assert.equal(monthly.note, "");
+  }
+});
+
 test("cotisation sans plan et dossier de la même saison", () => {
   const result = paymentDisplay(payment, player);
   assert.equal(result.plan, "ANNUEL");

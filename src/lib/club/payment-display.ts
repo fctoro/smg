@@ -1,6 +1,7 @@
 import type { Payment, Player } from "@/types/club";
 
-function planName(value = "") {
+function planName(value: unknown) {
+  if (typeof value !== "string") return undefined;
   return value.match(/\b(annuel|semestriel|mensuel)\b/i)?.[1].toUpperCase();
 }
 
